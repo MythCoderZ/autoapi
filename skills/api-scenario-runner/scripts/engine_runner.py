@@ -425,7 +425,7 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
                 try:
                     return execute_step_with_self_heal(
                         ps, base_url, vars_pool, auth_handler, db_helper,
-                        ps.get("evidence_kind", "fact"))
+                        ps.get("evidence_kind", "fact"), scenario=scenario)
                 except Exception as exc:
                     return {"name": ps.get("name"), "status": "failed",
                             "evidence_kind": ps.get("evidence_kind", "fact"),
@@ -545,7 +545,8 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
                 continue
 
         sr = execute_step_with_self_heal(step, base_url, vars_pool, auth_handler, db_helper,
-                                         evidence_kind, failed_producers=_failed_producers)
+                                         evidence_kind, failed_producers=_failed_producers,
+                                         scenario=scenario)
 
         if sr["status"] in ("failed", "failed_inference_assertion"):
             sr["failure_classification"] = _classify_failure(

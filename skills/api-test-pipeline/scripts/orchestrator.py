@@ -177,6 +177,11 @@ def _git_diff_range(repo_path: str, branch: str) -> str | None:
     return None
 
 
+def _detector_focus_for(pipeline: str, focus: str | None) -> str | None:
+    """change_driven 下 detector 必须全量扫描；--focus 只交给 analyzer 做影响选择。"""
+    return None if pipeline == "change_driven" else focus
+
+
 def step_detector(repo_path: str, focus: str | None, out_dir: Path,
                   frontend: str | None = None,
                   no_business_knowledge: bool = False) -> bool:
@@ -204,7 +209,8 @@ def step_detector(repo_path: str, focus: str | None, out_dir: Path,
 
 def step_analyzer(registry_path: Path, git_diff: str | None, repo_path: str | None,
                   out_dir: Path, pipeline_mode: str = "full",
-                  git_diff_policy: str = "fail") -> bool:
+                  git_diff_policy: str = "fail",
+                  focus: str | None = None) -> bool:
     log.info("=== Step 2: api-impact-analyzer ===")
     d = out_dir / "analyzer"
     d.mkdir(parents=True, exist_ok=True)
@@ -216,6 +222,9 @@ def step_analyzer(registry_path: Path, git_diff: str | None, repo_path: str | No
         cmd += ["--git-diff", git_diff]
     if repo_path:
         cmd += ["--repo-path", repo_path]
+    if focus:
+        # change_driven 下 --focus 只过滤 changed_files，不缩小 registry
+        cmd += ["--focus", focus]
     rc, _ = _run(cmd)
     return rc == 0
 
@@ -1039,7 +1048,8 @@ def main() -> int:
     ap.add_argument("--db-config", default=None)
     ap.add_argument("--output", default="./pipeline_output")
     ap.add_argument("--focus", default=None,
-                    help="定向扫描 glob（逗号分隔），透传 detector --focus")
+                    help="定向 glob（逗号分隔）。change_driven 下仅用于收窄变更影响选择，"
+                         "registry 仍全量扫描；其他模式透传 detector。")
     ap.add_argument("--frontend", default=None,
                     help="前端项目路径（多个逗号分隔），透传 detector --frontend 做调用链交叉验证")
     ap.add_argument("--skip-detector", action="store_true")
@@ -1136,9 +1146,12 @@ def main() -> int:
     else:
         # P0-1 修复: change_driven 模式下 detector 始终做全量扫描，git diff 仅传给 analyzer 做影响选择。
         # 原因: registry 是全量 Controller 接口索引，是 analyzer 反向调用图传播的桥梁基础。
-        # 若用变更文件缩小 focus，Service-only 变更时 registry 为空会导致间接影响传播完全失效。
-        # 用户显式传 --focus 时仍按用户意图过滤；自动 focus 不再由 change_driven 推导。
-        ok_det = step_detector(repo_path, args.focus, out_dir, frontend=args.frontend,
+        # --focus 在 change_driven 下只作用于 analyzer 的 changed_files 过滤（影响选择），
+        # 不再透传 detector 缩小 registry，避免 Service-only 变更的间接影响传播断裂。
+        detector_focus = _detector_focus_for(args.pipeline, args.focus)
+        if args.pipeline == "change_driven" and args.focus:
+            log.info("  change_driven: --focus 仅用于收窄变更影响选择，registry 仍全量扫描")
+        ok_det = step_detector(repo_path, detector_focus, out_dir, frontend=args.frontend,
                                no_business_knowledge=args.no_business_knowledge)
 
     reg_path = out_dir / "detector" / "api_registry.json"
@@ -1151,9 +1164,13 @@ def main() -> int:
         ana_dir = out_dir / "analyzer"
         log.info("--- Step 2: analyzer (skip) ---")
         ok_ana = ana_dir.is_dir() and (ana_dir / "odg.json").is_file()
+        if ok_ana and args.pipeline == "change_driven" and args.focus:
+            log.warning("  --skip-analyzer：--focus 无法作用于已有 change_context，已忽略")
     else:
+        analyzer_focus = args.focus if args.pipeline == "change_driven" else None
         ok_ana = step_analyzer(reg_path, git_diff, repo_path, out_dir, args.pipeline,
-                               git_diff_policy=args.git_diff_policy)
+                               git_diff_policy=args.git_diff_policy,
+                               focus=analyzer_focus)
 
     odg_path = out_dir / "analyzer" / "odg.json"
     enriched_path = out_dir / "analyzer" / "enriched_registry.json"

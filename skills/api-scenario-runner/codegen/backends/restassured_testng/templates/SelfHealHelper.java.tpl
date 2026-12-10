@@ -43,10 +43,23 @@ public final class SelfHealHelper {
         public final List<String> onFailureActions;
         public final String scenarioId;
         public final String authRef;
+        public final String upstreamUrl;
+        public final long upstreamTimeoutMs;
+        public final long upstreamIntervalMs;
+        public final Runnable reseedAction;
 
         public SelfHealConfig(int maxRetries, long retryIntervalMs, double backoffFactor,
                               Set<Integer> retryStatusCodes, boolean retryOnAssertion,
                               List<String> onFailureActions, String scenarioId, String authRef) {
+            this(maxRetries, retryIntervalMs, backoffFactor, retryStatusCodes, retryOnAssertion,
+                    onFailureActions, scenarioId, authRef, "", 5000L, 200L, null);
+        }
+
+        public SelfHealConfig(int maxRetries, long retryIntervalMs, double backoffFactor,
+                              Set<Integer> retryStatusCodes, boolean retryOnAssertion,
+                              List<String> onFailureActions, String scenarioId, String authRef,
+                              String upstreamUrl, long upstreamTimeoutMs, long upstreamIntervalMs,
+                              Runnable reseedAction) {
             this.maxRetries = Math.max(0, maxRetries);
             this.retryIntervalMs = Math.max(0, retryIntervalMs);
             this.backoffFactor = backoffFactor > 0 ? backoffFactor : 1.0;
@@ -56,6 +69,10 @@ public final class SelfHealHelper {
             this.onFailureActions = onFailureActions != null ? onFailureActions : Collections.emptyList();
             this.scenarioId = scenarioId != null ? scenarioId : "";
             this.authRef = authRef != null ? authRef : "";
+            this.upstreamUrl = upstreamUrl != null ? upstreamUrl : "";
+            this.upstreamTimeoutMs = Math.max(0, upstreamTimeoutMs);
+            this.upstreamIntervalMs = Math.max(50, upstreamIntervalMs);
+            this.reseedAction = reseedAction;
         }
     }
 
@@ -124,9 +141,9 @@ public final class SelfHealHelper {
             case "refresh_auth":
                 return refreshAuth(cfg.authRef);
             case "reseed_data":
-                return reseedData(cfg.scenarioId);
+                return reseedData(cfg);
             case "wait_for_upstream":
-                return waitForUpstream(cfg.scenarioId, cfg.retryIntervalMs * 20);
+                return waitForUpstream(cfg);
             case "sleep":
                 return sleepQuietly(cfg.retryIntervalMs);
             default:
@@ -151,30 +168,68 @@ public final class SelfHealHelper {
         }
     }
 
-    /** 幂等自愈动作：重跑 prep 阶段 DB 清理 + 种子。
+    /** 幂等自愈动作：重放 prep 阶段（由生成的 lambda 直接调用 test_prep_* 方法）。
      *
-     * <p>P1-12：与 Python 执行器保持一致——Java 侧不持有业务种子重播能力，
-     * 无法真正重置数据时不得假装成功，否则会把「未恢复」误报为「已自愈」。
-     * 这里显式标记 unsupported 并返回 false，触发 SelfHealAbortedException 中断重试。</p>
+     * <p>若场景没有 prep 步骤，reseedAction 为 null，这里显式返回 false，
+     * 触发 SelfHealAbortedException，绝不把「未恢复」误报为「已自愈」。</p>
      */
-    public static boolean reseedData(String scenarioId) {
-        Reporter.log("[SELF_HEAL] reseed_data unsupported (no seed replay in Java backend), "
-                + "aborting self-heal: scenario=" + scenarioId, true);
-        return false;
+    public static boolean reseedData(SelfHealConfig cfg) {
+        if (cfg == null || cfg.reseedAction == null) {
+            Reporter.log("[SELF_HEAL] reseed_data unsupported (no prep steps), "
+                    + "aborting self-heal: scenario=" + (cfg == null ? "" : cfg.scenarioId), true);
+            return false;
+        }
+        try {
+            Reporter.log("[SELF_HEAL] reseed_data replay prep: scenario=" + cfg.scenarioId, true);
+            cfg.reseedAction.run();
+            return true;
+        } catch (Throwable t) {
+            Reporter.log("[SELF_HEAL] reseed_data FAILED: " + t.getMessage(), true);
+            return false;
+        }
     }
 
-    /** 幂等自愈动作：轮询上游 GET 直到 200 或超时。 */
-    public static boolean waitForUpstream(String apiId, long timeoutMs) {
-        long deadline = System.currentTimeMillis() + Math.max(0, timeoutMs);
-        try {
-            Reporter.log("[SELF_HEAL] wait_for_upstream api=" + apiId + " timeout=" + timeoutMs + "ms", true);
-            while (System.currentTimeMillis() < deadline) {
-                sleep(200);
-            }
-            return true;
-        } catch (Exception e) {
-            Reporter.log("[SELF_HEAL] wait_for_upstream FAILED: " + e.getMessage(), true);
+    /** 幂等自愈动作：真实探测上游可用性，直到状态码 &lt; 500 或超时。
+     *
+     * <p>优先使用 self_heal.upstream_url；未配置时回退到 -Dapi.base.url。</p>
+     */
+    public static boolean waitForUpstream(SelfHealConfig cfg) {
+        String url = cfg.upstreamUrl;
+        if (url == null || url.isEmpty()) {
+            url = System.getProperty("api.base.url", "");
+        }
+        if (url == null || url.isEmpty()) {
+            Reporter.log("[SELF_HEAL] wait_for_upstream unsupported (no upstream_url / api.base.url)", true);
             return false;
+        }
+        long deadline = System.currentTimeMillis() + cfg.upstreamTimeoutMs;
+        int lastStatus = -1;
+        Reporter.log("[SELF_HEAL] wait_for_upstream url=" + url
+                + " timeout=" + cfg.upstreamTimeoutMs + "ms", true);
+        while (true) {
+            try {
+                io.restassured.response.Response resp = io.restassured.RestAssured.given()
+                        .relaxedHTTPSValidation()
+                        .get(url);
+                lastStatus = resp.statusCode();
+                if (lastStatus < 500) {
+                    Reporter.log("[SELF_HEAL] wait_for_upstream ready status=" + lastStatus, true);
+                    return true;
+                }
+            } catch (Exception e) {
+                lastStatus = -1;
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                Reporter.log("[SELF_HEAL] wait_for_upstream timeout url=" + url
+                        + " lastStatus=" + lastStatus, true);
+                return false;
+            }
+            try {
+                sleep(cfg.upstreamIntervalMs);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
         }
     }
 

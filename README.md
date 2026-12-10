@@ -73,7 +73,7 @@ python scripts/orchestrator.py \
 
 - `--pipeline`：`change_driven` / `functional` / `full`
 - `--runner`：`engine`（Python requests 冒烟执行）/ `codegen`（生成 Java TestNG 工程）
-- `--focus`：定向扫描 glob（逗号分隔），透传 detector（P1-2）
+- `--focus`：定向 glob（逗号分隔）。change_driven 下**只收窄变更影响选择**（过滤参与分析的 changed_files），registry 仍全量扫描，保证 Service-only 变更的间接影响传播不断裂；其他模式透传 detector 缩小扫描范围。
 - `--frontend`：前端项目路径（逗号分隔），做 axios/fetch 调用链交叉验证（P1-2）
 - `--user-stories`：functional 模式的功能案例描述文件
 - `--codegen-framework`：codegen 后端（默认 `restassured_testng`，可插拔）
@@ -400,7 +400,7 @@ P1-1 起，`_api_id` 与 `evidence_kind` 为 `steps.items` **必填**（schema �
 
 ### 案例失败自愈（Self-Heal）
 
-生成代码在 CI 中首次失败**不一定代表真实缺陷**（数据依赖、环境抖动、鉴权过期等）。runner 已内置自愈能力：失败时按配置执行 `refresh_auth` / `wait_for_upstream` 后重试，自愈后通过标记为 `SELF_HEALED`（计入成功率、单独统计）。注意：`reseed_data` 尚未实现数据重播，命中时显式标记 unsupported 并中断自愈，不会假装成功。实现位于：
+生成代码在 CI 中首次失败**不一定代表真实缺陷**（数据依赖、环境抖动、鉴权过期等）。runner 已内置自愈能力：失败时按配置执行 `refresh_auth` / `reseed_data` / `wait_for_upstream` 后重试，自愈后通过标记为 `SELF_HEALED`（计入成功率、单独统计）。其中 `reseed_data` 在 Python 执行器会真实重放 `setup.db_cleanup_before` 与 `prep.steps`（Java 侧生成 prep 重放 lambda）；`wait_for_upstream` 会真实轮询 `self_heal.upstream_url`（未配置时回退 base_url）；无可重放内容时明确标记 unsupported 并中断，不会假装成功。实现位于：
 
 - codegen：`api-scenario-runner/codegen/backends/restassured_testng/templates/SelfHealHelper.java.tpl`
 - engine：`api-scenario-runner/scripts/engine/self_heal.py`

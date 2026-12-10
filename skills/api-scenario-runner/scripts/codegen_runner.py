@@ -818,19 +818,30 @@ def _build_request_prepare(step: dict, request: dict, api_index: dict) -> str:
     return "\n".join(lines)
 
 
-def translate_self_heal(step: dict, scenario: dict = None) -> str:
-    """阶段3: 把 step 的 self_heal 块（或 scenario 级默认）翻译为 Java 配置字面量。
+def _prep_method_names(scenario: dict | None) -> list[str]:
+    """按 _render_phase 的命名规则推导 prep 方法名，用于生成 reseed_data 重放钩子。"""
+    prep_steps = ((scenario or {}).get('prep') or {}).get('steps') or []
+    names: list[str] = []
+    for i, step in enumerate(prep_steps, start=1):
+        base = f"test_prep_{to_snake_case(step.get('name', str(i)))}"
+        name = base
+        while name in names:
+            name += "_x"
+        names.append(name)
+    return names
 
-    返回形如:
-      new SelfHealHelper.SelfHealConfig(2, 500L, 2.0,
-          new LinkedHashSet<>(Arrays.asList(408,409,429,500,502,503,504)),
-          false, Arrays.asList("refresh_auth","reseed_data","wait_for_upstream"),
-          "scenario_id", "auth_ref")
-    若 step/scenario 均未声明 self_heal，返回 null（模板里不启用包装）。
+
+def translate_self_heal(step: dict, scenario: dict = None) -> str:
+    """阶段3: 把 step/scenario 的 self_heal 块翻译为 Java 配置字面量。
+
+    scenario 级默认 + step 级覆盖，与 Python 执行器同口径。
+    - upstream_url 为空时 Java 侧回退到 -Dapi.base.url 做真实探测；
+    - reseed_data 生成 prep 重放 lambda（直接调用生成的 test_prep_* 方法），
+      没有 prep 时传 null，Java 侧会明确报 unsupported 而不是假装成功。
     """
-    sh = step.get('self_heal')
-    if not sh and scenario:
-        sh = (scenario.get('self_heal') or {})
+    scenario_sh = (scenario or {}).get('self_heal') or {}
+    step_sh = step.get('self_heal') or {}
+    sh = {**scenario_sh, **step_sh}
     if not sh:
         return "null"
 
@@ -840,16 +851,30 @@ def translate_self_heal(step: dict, scenario: dict = None) -> str:
     retry_codes = sh.get('retry_status_codes') or [408, 409, 429, 500, 502, 503, 504]
     retry_on_assertion = bool(sh.get('retry_on_assertion', False))
     actions = sh.get('on_failure_actions') or ['refresh_auth', 'wait_for_upstream']
+    upstream_url = sh.get('upstream_url') or ''
+    upstream_timeout_ms = int(sh.get('upstream_timeout_ms', 5000))
+    upstream_interval_ms = int(sh.get('upstream_interval_ms', 200))
 
     codes_literal = "new LinkedHashSet<>(Arrays.asList(" + ", ".join(str(int(c)) for c in retry_codes) + "))"
     actions_literal = "Arrays.asList(" + ", ".join(java_string_literal(a) for a in actions) + ")"
     sid = (scenario or {}).get('scenario_id', '')
     auth_ref = step.get('auth_ref', '') or ''
 
+    prep_names = _prep_method_names(scenario)
+    if prep_names:
+        calls = "; ".join(f"{n}()" for n in prep_names)
+        reseed_literal = (
+            "() -> { try { " + calls + "; } "
+            "catch (Throwable __e) { throw new RuntimeException(__e); } }")
+    else:
+        reseed_literal = "null"
+
     return (
         f"new SelfHealHelper.SelfHealConfig({max_retries}, {retry_interval_ms}L, {backoff_factor}, "
         f"{codes_literal}, {str(retry_on_assertion).lower()}, {actions_literal}, "
-        f"{java_string_literal(sid)}, {java_string_literal(auth_ref)})"
+        f"{java_string_literal(sid)}, {java_string_literal(auth_ref)}, "
+        f"{java_string_literal(upstream_url)}, {upstream_timeout_ms}L, {upstream_interval_ms}L, "
+        f"{reseed_literal})"
     )
 
 

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import logging
@@ -1356,8 +1357,33 @@ def _controller_matches(intf: dict, symbol: str) -> bool:
     return ctrl == symbol or ctrl.startswith(symbol + "@") or ctrl.startswith(symbol + ":")
 
 
+def focus_match_path(file_path: str, focus_globs: list[str] | None) -> bool:
+    """判断 git diff 中的文件是否命中 --focus glob（与 detector 的 glob 语义对齐）。
+
+    仅用于“变更影响选择”，不参与 registry 构建：registry 始终全量，
+    这样 Service-only 变更仍可通过反向调用图传播到 Controller。
+    """
+    if not focus_globs:
+        return False
+    p = str(file_path).replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    for raw in focus_globs:
+        g = str(raw).replace("\\", "/").strip()
+        while g.startswith("./"):
+            g = g[2:]
+        if not g:
+            continue
+        if (fnmatch.fnmatch(p, g)
+                or fnmatch.fnmatch(p, "**/" + g)
+                or fnmatch.fnmatch(os.path.basename(p), g)):
+            return True
+    return False
+
+
 def build_change_context(repo_path: str | None, git_diff_range: str | None,
-                         registry: dict, use_opentia: bool = False) -> dict | None:
+                         registry: dict, use_opentia: bool = False,
+                         focus_globs: list[str] | None = None) -> dict | None:
     """change_driven 模式: 执行 git diff → 推导 changed_files / changed_symbols / api_references。
 
     变更影响分两层:
@@ -1409,6 +1435,22 @@ def build_change_context(repo_path: str | None, git_diff_range: str | None,
                         git_diff_range, result.stderr.strip()[:200])
             return None
         changed_files = [l.strip() for l in result.stdout.splitlines() if l.strip()]
+        # --focus 只收窄“参与影响分析的变更文件”，registry 仍为全量，
+        # 保证 Service-only 变更的反向调用图传播不会因 focus 而断裂。
+        if focus_globs:
+            focused_files = [f for f in changed_files
+                             if focus_match_path(f, focus_globs)]
+            ctx["focus_filter"] = {
+                "applied": True,
+                "globs": list(focus_globs),
+                "changed_files_before": len(changed_files),
+                "changed_files_after": len(focused_files),
+                # 保留过滤前清单，便于审计 focus 是否漏掉了本次真实变更
+                "changed_files_unfiltered": list(changed_files),
+            }
+            log.info("  focus 过滤变更文件: %d → %d (globs=%s)",
+                     len(changed_files), len(focused_files), ",".join(focus_globs))
+            changed_files = focused_files
         ctx["changed_files"] = changed_files
         ctx["git_base_sha"], ctx["git_head_sha"] = _git_range_shas(repo_path, git_diff_range)
         changed_symbols = []
@@ -1615,6 +1657,9 @@ def main() -> int:
     ap.add_argument("--git-diff-policy", default="fail", choices=["fail", "allow_full"],
                     help="P1-8: 变更范围不可用时的策略。fail=阻断（默认，fail closed）；"
                          "allow_full=降级为全量并显式告警")
+    ap.add_argument("--focus", default=None,
+                    help="变更影响选择 glob（逗号分隔）。仅过滤参与分析的 changed_files，"
+                         "不缩小 registry，保证间接影响传播完整。")
     ap.add_argument("--pipeline-mode", default="auto", choices=["auto", "full", "change_driven"],
                     help="full: 跳过 change_context；change_driven: 仅显式 git-diff 或该模式下才启用 git")
     ap.add_argument("--change-context", default=None, help="已有的 change_context.json 路径（structured 模式）")
@@ -1674,8 +1719,10 @@ def main() -> int:
             _git_diff = "HEAD~1..HEAD"
             log.info("  自动启用 git-diff=%s (change_driven, repo_path=%s)",
                      _git_diff, args.repo_path)
-        change_context = build_change_context(args.repo_path, _git_diff, registry,
-                                              use_opentia=args.use_opentia)
+        change_context = build_change_context(
+            args.repo_path, _git_diff, registry,
+            use_opentia=args.use_opentia,
+            focus_globs=[f.strip() for f in (args.focus or "").split(",") if f.strip()])
         if change_context is None:
             # P1-8：默认 fail closed，防止预期的小回归静默变成昂贵全量回归
             if args.git_diff_policy == "fail":

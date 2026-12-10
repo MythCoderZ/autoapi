@@ -869,7 +869,7 @@
   "definitions": {
     "self_heal": {
       "type": "object",
-      "description": "阶段3 自愈配置。约束：动作必须幂等；只重试可恢复状态码（默认 408/409/429/5xx），不重试 400/401/403/404；max_retries 有上限。",
+      "description": "阶段3 自愈配置。约束：动作必须幂等；只重试可恢复状态码（默认 408/409/429/5xx），不重试 400/401/403/404；max_retries 有上限。reseed_data 依赖 setup.db_cleanup_before/prep 的真实重放，无配置时明确 unsupported。",
       "properties": {
         "max_retries": {
           "type": "integer",
@@ -914,8 +914,24 @@
               "sleep"
             ]
           },
-          "default": ["refresh_auth", "reseed_data", "wait_for_upstream"],
-          "description": "幂等自愈动作序列，按序执行。任一失败立即中断自愈。"
+          "default": ["refresh_auth", "wait_for_upstream"],
+          "description": "幂等自愈动作序列，按序执行。任一失败立即中断自愈。reseed_data 会重放 setup.db_cleanup_before 与 prep 链路；wait_for_upstream 真实轮询 upstream_url（未配置时回退 base_url）。"
+        },
+        "upstream_url": {
+          "type": "string",
+          "description": "wait_for_upstream 探测的上游地址；为空时回退到 base_url。"
+        },
+        "upstream_timeout_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 5000,
+          "description": "wait_for_upstream 最长等待时间（默认 5000ms）。"
+        },
+        "upstream_interval_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 200,
+          "description": "wait_for_upstream 轮询间隔（默认 200ms）。"
         }
       },
       "additionalProperties": false
