@@ -36,6 +36,15 @@ python scripts/orchestrator.py \
 运行时依赖：`PyYAML`。
 可选：`requests`、`jsonschema`（engine 执行阶段）。
 
+### 依赖锁（CI）
+`constraints.txt` 固定了已回归通过的依赖版本。CI 安装时用 `-c` 约束，避免上游新版本引入非预期行为：
+
+```bash
+python -m pip install -c skills/api-test-pipeline/constraints.txt \
+    PyYAML jsonschema requests Jinja2 pytest tree-sitter tree-sitter-java
+```
+升级依赖时同步更新 `constraints.txt` 并重跑 `python -m pytest skills/api-test-pipeline/tests -q`。
+
 ## 输出
 - `pipeline_summary.json`：各阶段 OK/FAIL 汇总
 - `detector/`、`analyzer/`、`modeler/`、`neg_modeler/`、`engine|codegen/`

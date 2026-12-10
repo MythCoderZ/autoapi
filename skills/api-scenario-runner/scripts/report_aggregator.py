@@ -39,7 +39,11 @@ def _load_json(path: str) -> dict | None:
 
 
 def _collect_reports(reports_dir: str) -> list[dict]:
-    """收集目录下所有 execution_report*.json，按 generated_at 升序。"""
+    """收集目录下所有 execution_report*.json，按 generated_at 升序。
+
+    P1-13：固定名与时间戳副本是同一轮运行，按 run_id 去重（优先保留固定名），
+    避免趋势把同一轮重复计入；无 run_id 的旧报告按 (generated_at, 内容) 兜底去重。
+    """
     reports: list[dict] = []
     if not os.path.isdir(reports_dir):
         return reports
@@ -51,8 +55,28 @@ def _collect_reports(reports_dir: str) -> list[dict]:
             continue
         data["_source_file"] = name
         reports.append(data)
-    reports.sort(key=lambda r: r.get("generated_at") or "")
-    return reports
+
+    # 稳定名优先：execution_report.json 排在同 run_id 的时间戳副本之前
+    reports.sort(key=lambda r: (r.get("_source_file") != "execution_report.json",
+                                r.get("_source_file") or ""))
+    deduped: list[dict] = []
+    seen_run_ids: set[str] = set()
+    seen_fallback: set[tuple] = set()
+    for r in reports:
+        rid = r.get("run_id")
+        if rid:
+            if rid in seen_run_ids:
+                continue
+            seen_run_ids.add(rid)
+        else:
+            key = (r.get("generated_at"), r.get("total_scenarios"),
+                   r.get("passed_scenarios"), r.get("failed_steps"))
+            if key in seen_fallback:
+                continue
+            seen_fallback.add(key)
+        deduped.append(r)
+    deduped.sort(key=lambda r: r.get("generated_at") or "")
+    return deduped
 
 
 def _collect_coverage(reports_dir: str) -> list[dict]:
@@ -75,6 +99,7 @@ def _run_series(reports: list[dict]) -> list[dict]:
     for r in reports:
         fp = r.get("config_fingerprint") if isinstance(r.get("config_fingerprint"), dict) else None
         series.append({
+            "run_id": r.get("run_id"),
             "generated_at": r.get("generated_at"),
             "source_file": r.get("_source_file"),
             "total_scenarios": r.get("total_scenarios"),
@@ -95,8 +120,10 @@ def _run_series(reports: list[dict]) -> list[dict]:
 def _fp_key(fp: dict | None) -> tuple | None:
     if not isinstance(fp, dict):
         return None
+    # P1-13：与 engine_runner.config_fingerprint 字段保持同步
     return tuple((k, fp.get(k)) for k in
-                 ("scenarios", "registry", "known_issues", "business_knowledge"))
+                 ("scenarios", "registry", "known_issues", "business_knowledge",
+                  "base_url", "python_version", "tool_version", "git_head"))
 
 
 def _config_drift(series: list[dict]) -> dict:

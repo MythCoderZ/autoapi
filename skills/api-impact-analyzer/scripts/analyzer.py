@@ -1092,7 +1092,7 @@ def _semadiff_impact(registry: dict, change_context: dict | None) -> list[dict]:
 def _propagate_indirect_impact_via_call_graph(
     repo_path: str, git_diff_range: str, registry: dict,
     direct_refs: list[str],
-) -> tuple[list[str], list[dict]]:
+) -> tuple[list[str], list[dict], dict]:
     """用 collect_repository_impact 反向调用图，从 Service/其他层变更向上追溯到 Controller。
 
     桥接链路:
@@ -1100,8 +1100,20 @@ def _propagate_indirect_impact_via_call_graph(
         → collect_repository_impact.impact_paths 取 caller class symbol (e.g. "OrderController")
         → registry.interfaces 中 controller 匹配 symbol 的接口 → 标记为 indirect
 
-    失败静默降级（调用图是可选增强），返回 ([间接 api_id 列表], [带来源标记的记录])。
+    P1-4/P1-5：额外回写调用图与扫描完整性，使下游能区分
+    not_applicable / no_impact / complete / partial / degraded，而不是把
+    “本来就没有间接影响”误标为 degraded。
+
+    返回 (间接 api_id 列表, 带来源标记的记录, 调用图/扫描状态)。
     """
+    trace: dict[str, Any] = {
+        "scan_status": "degraded",
+        "reason": "",
+        "scan_complete": False,
+        "changed_node_count": 0,
+        "caller_symbols": [],
+        "call_graph": {"nodes": [], "edges": [], "impact_paths": []},
+    }
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import importlib.util as _ilu
@@ -1109,12 +1121,17 @@ def _propagate_indirect_impact_via_call_graph(
         _spec = _ilu.spec_from_file_location("collect_repository_impact", _crit_fp)
         if _spec is None or _spec.loader is None:
             log.info("  collect_repository_impact.py 未找到 → 跳过间接影响传播")
-            return [], []
+            trace["reason"] = "collector_not_found"
+            return [], [], trace
         _crit = _ilu.module_from_spec(_spec)
+        # P0-1 修复: frozen dataclass 内部会查 sys.modules[cls.__module__]，
+        # 动态加载必须先注册模块，否则 AttributeError: 'NoneType' object has no attribute '__dict__'
+        sys.modules[_spec.name] = _crit
         _spec.loader.exec_module(_crit)
     except Exception as exc:
         log.info("  collect_repository_impact 导入失败（降级）: %s", exc)
-        return [], []
+        trace["reason"] = f"collector_import_failed:{exc}"
+        return [], [], trace
 
     try:
         impact = _crit.collect_impact(
@@ -1126,18 +1143,35 @@ def _propagate_indirect_impact_via_call_graph(
         )
     except Exception as exc:
         log.warning("  collect_repository_impact 执行异常（降级）: %s", exc)
-        return [], []
+        trace["reason"] = f"collector_exec_failed:{exc}"
+        return [], [], trace
 
     call_graph = impact.get("lightweight_call_graph") or {}
     impact_paths = call_graph.get("impact_paths") or []
     graph_nodes = call_graph.get("nodes") or []
+    graph_edges = call_graph.get("edges") or []
+    # repository_scan 在 collect_impact 顶层返回；兼容旧版嵌在 call_graph 内
+    repo_scan = impact.get("repository_scan") or call_graph.get("repository_scan") or {}
     changed_node_ids = {
         n.get("id") for n in graph_nodes
         if isinstance(n, dict) and n.get("changed")
     }
+    trace["changed_node_count"] = len(changed_node_ids)
+    trace["scan_complete"] = bool(repo_scan.get("scan_complete"))
+    # 调用图落盘做总量上限，避免 change_context 被超大仓库撑爆
+    trace["call_graph"] = {
+        "nodes": graph_nodes[:2000],
+        "edges": graph_edges[:2000],
+        "impact_paths": impact_paths[:200],
+        "repository_scan": repo_scan,
+        "truncated": len(graph_nodes) > 2000 or len(graph_edges) > 2000,
+    }
 
     # path 里每个 step 是 {id, symbol, file, line}；我们取非 changed 的 caller class 名
+    # P0-1 修复: Controller 层节点的 symbol 常常是 <module> 或方法名（非大驼峰类名），
+    # 需要从 file 路径（如 "controller/OrderController.java"）提取类名
     candidate_callers: set[tuple[str, str]] = set()   # (symbol, depth)
+    _CLASS_FILE_RE = re.compile(r"([A-Z][A-Za-z0-9]+)\.java$")
     for path_entry in impact_paths:
         depth = path_entry.get("depth", 1)
         for step in path_entry.get("path") or []:
@@ -1145,16 +1179,28 @@ def _propagate_indirect_impact_via_call_graph(
             if sid in changed_node_ids:
                 continue   # 跳过 changed 节点本身，只取其 callers
             symbol = step.get("symbol", "")
-            if not symbol or not _flow_rules.IDENTIFIER_RE.match(symbol):
+            file_path = step.get("file", "")
+            # 优先用 symbol（如果它就是大驼峰类名）
+            if symbol and re.match(r"^[A-Z][A-Za-z0-9]+$", symbol):
+                candidate_callers.add((symbol, depth))
                 continue
-            # 只取类名（大驼峰），过滤掉方法名/变量名
-            if not re.match(r"^[A-Z][A-Za-z0-9]+$", symbol):
-                continue
-            candidate_callers.add((symbol, depth))
+            # 否则从 file 路径提取类名（如 "AddressController.java" → "AddressController"）
+            m = _CLASS_FILE_RE.search(file_path)
+            if m:
+                candidate_callers.add((m.group(1), depth))
+
+    trace["caller_symbols"] = sorted({sym for sym, _d in candidate_callers})
 
     if not candidate_callers:
         log.info("  反向调用图: 无可用 caller class symbol → 跳过间接传播")
-        return [], []
+        # P1-5：扫描完整且确实没有 caller → no_impact；扫描不完整才是 degraded
+        if trace["scan_complete"]:
+            trace["scan_status"] = "no_impact"
+            trace["reason"] = "no_caller_symbol"
+        else:
+            trace["scan_status"] = "degraded"
+            trace["reason"] = "scan_incomplete_no_caller_symbol"
+        return [], [], trace
 
     # symbol → registry.interfaces 的 bridge
     intfs = registry.get("interfaces", [])
@@ -1184,9 +1230,130 @@ def _propagate_indirect_impact_via_call_graph(
             })
 
     indirect_ids = list(dict.fromkeys(indirect_ids))
-    log.info("  反向调用图间接传播: %d 个 caller symbol → %d 个间接受影响接口",
-             len(candidate_callers), len(indirect_ids))
-    return indirect_ids, with_source
+    if indirect_ids:
+        trace["scan_status"] = "complete" if trace["scan_complete"] else "partial"
+    else:
+        # 找到 caller 但 registry 中没有可桥接接口 → 事实上的 no_impact（若扫描完整）
+        if trace["scan_complete"]:
+            trace["scan_status"] = "no_impact"
+            trace["reason"] = "caller_not_bridged_to_registry"
+        else:
+            trace["scan_status"] = "degraded"
+            trace["reason"] = "scan_incomplete_no_bridge"
+    log.info("  反向调用图间接传播: %d 个 caller symbol → %d 个间接受影响接口（scan_status=%s）",
+             len(candidate_callers), len(indirect_ids), trace["scan_status"])
+    return indirect_ids, with_source, trace
+
+
+def _git_ref_sha(repo_path: str, ref: str) -> str | None:
+    """取 ref 的完整 SHA；失败返回 None（不阻断分析）。"""
+    try:
+        r = subprocess.run(["git", "rev-parse", ref], cwd=repo_path,
+                           capture_output=True, text=True, timeout=15)
+        return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _git_range_shas(repo_path: str, git_diff_range: str) -> tuple[str | None, str | None]:
+    """从 'base...head' / 'base..head' 解析 base/head SHA，用于复现与审计。"""
+    raw = str(git_diff_range or "")
+    sep = "..." if "..." in raw else (".." if ".." in raw else None)
+    if not sep:
+        return _git_ref_sha(repo_path, raw) if raw else None, None
+    base, head = raw.split(sep, 1)
+    base = base or "HEAD"
+    head = head or "HEAD"
+    return _git_ref_sha(repo_path, base), _git_ref_sha(repo_path, head)
+
+
+# ── P1-6: 方法级变更选择（务实版） ──────────────────────────────────
+# 解析 `git diff -U0` 的新文件侧变更行号，与 registry 中接口的 `@Controller:line`
+# 行号对齐：命中方法区间即只选该 Controller 方法；命中方法之外（类注解/字段/构造器）
+# 视为结构性变更，回退整类；无法解析 diff 时同样回退整类并记录原因。
+
+_HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_INTF_LINE_SUFFIX_RE = re.compile(r":(\d+)$")
+_JAVA_TYPE_DECL_RE = re.compile(r"(?:class|interface)\s+(\w+)")
+
+
+def parse_changed_line_ranges(diff_text: str) -> list[tuple[int, int]]:
+    """从 `git diff -U0` 输出解析新文件侧被修改的行号区间（1-based，闭区间）。"""
+    ranges: list[tuple[int, int]] = []
+    for line in str(diff_text or "").splitlines():
+        m = _HUNK_HEADER_RE.match(line)
+        if not m:
+            continue
+        start = int(m.group(1))
+        count = int(m.group(2) if m.group(2) is not None else 1)
+        if count <= 0:      # 纯删除：新文件侧无新增行，无法定位到具体方法
+            continue
+        ranges.append((start, start + count - 1))
+    return ranges
+
+
+def _method_spans(starts: dict[str, int]) -> list[tuple[int, int, str]]:
+    """按接口起始行号推导方法区间：到下一个方法起始行前一行结束，最后一个到文件尾。"""
+    ordered = sorted(starts.items(), key=lambda kv: kv[1])
+    spans: list[tuple[int, int, str]] = []
+    for idx, (api_id, start) in enumerate(ordered):
+        end = ordered[idx + 1][1] - 1 if idx + 1 < len(ordered) else 10 ** 9
+        spans.append((start, max(start, end), api_id))
+    return spans
+
+
+def select_method_level_interfaces(
+        intfs: list[dict], changed_ranges: list[tuple[int, int]]) -> tuple[list[str], str, str]:
+    """按变更行号在 Controller 内选接口。
+
+    返回 (选中接口 id 列表, 粒度, 回退原因)：
+      - method_level：成功定位到具体方法，只返回命中方法的接口
+      - class_level：无法定位（缺行号信息 / 纯删除 / 结构性变更），返回整类接口
+    """
+    ordered_ids = [str(i.get("id", "")) for i in intfs]
+    starts: dict[str, int] = {}
+    for i in intfs:
+        api_id = str(i.get("id", ""))
+        m = _INTF_LINE_SUFFIX_RE.search(api_id)
+        if not m:
+            return ordered_ids, "class_level", "missing_line_info"
+        starts[api_id] = int(m.group(1))
+    if not changed_ranges:
+        return ordered_ids, "class_level", "no_effective_line_change"
+
+    hit: set[str] = set()
+    for cs, ce in changed_ranges:
+        matched = False
+        for start, end, api_id in _method_spans(starts):
+            if cs <= end and ce >= start:
+                hit.add(api_id)
+                matched = True
+        if not matched:
+            # 变更落在方法区间之外（类注解/字段/构造器等），影响面覆盖整类
+            return ordered_ids, "class_level", "structural_change_outside_methods"
+    return [api_id for api_id in ordered_ids if api_id in hit], "method_level", ""
+
+
+def _git_changed_line_ranges(repo_path: str, git_diff_range: str,
+                             file_path: str) -> list[tuple[int, int]] | None:
+    """取单个文件的变更行号区间；git 失败返回 None（触发整类回退）。"""
+    try:
+        r = subprocess.run(
+            ["git", "diff", "-U0", git_diff_range, "--", file_path],
+            cwd=repo_path, capture_output=True, text=True, timeout=30,
+        )
+        if r.returncode != 0:
+            return None
+        return parse_changed_line_ranges(r.stdout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _controller_matches(intf: dict, symbol: str) -> bool:
+    ctrl = str(intf.get("controller", ""))
+    if not ctrl or not symbol:
+        return False
+    return ctrl == symbol or ctrl.startswith(symbol + "@") or ctrl.startswith(symbol + ":")
 
 
 def build_change_context(repo_path: str | None, git_diff_range: str | None,
@@ -1207,13 +1374,21 @@ def build_change_context(repo_path: str | None, git_diff_range: str | None,
         "changed_symbols": [],
         "api_references": [],
         "api_references_with_source": [],
+        # P1-6：显式声明 Controller 变更的选择粒度（method_level / class_level / mixed）
+        "selection_granularity": "class_level",
+        "selection_notes": [],
+        "git_base_sha": None,
+        "git_head_sha": None,
         "impact_propagation": {
             "direct_count": 0,
             "indirect_count": 0,
             "indirect_method": "reverse_call_graph",
+            "scan_status": "not_applicable",
+            "scan_complete": False,
+            "reason": "",
             "indirect_degraded": False,
         },
-        "lightweight_call_graph": {"nodes": [], "edges": []},
+        "lightweight_call_graph": {"nodes": [], "edges": [], "impact_paths": []},
         # 4.2 增强：opentia 可选 + SemaDiff 语义标记
         "opentia": None,
         "sema_impact": [],
@@ -1235,7 +1410,9 @@ def build_change_context(repo_path: str | None, git_diff_range: str | None,
             return None
         changed_files = [l.strip() for l in result.stdout.splitlines() if l.strip()]
         ctx["changed_files"] = changed_files
+        ctx["git_base_sha"], ctx["git_head_sha"] = _git_range_shas(repo_path, git_diff_range)
         changed_symbols = []
+        file_symbols: dict[str, str] = {}
         for fp in changed_files:
             if fp.endswith(".java"):
                 full = os.path.join(repo_path, fp)
@@ -1245,30 +1422,90 @@ def build_change_context(repo_path: str | None, git_diff_range: str | None,
                             content = f.read()
                         for cm in re.finditer(r"(?:class|interface)\s+(\w+)", content):
                             changed_symbols.append(cm.group(1))
+                        top = _JAVA_TYPE_DECL_RE.search(content)
+                        if top:
+                            file_symbols[fp] = top.group(1)
                     except OSError:
                         pass
         ctx["changed_symbols"] = changed_symbols
 
-        # ── 第一层: 直接命中 Controller 类名 → 直接变更接口 ──
+        # 无任何变更文件 → 没有可分析的影响面，明确标记 not_applicable
+        if not changed_files:
+            ctx["impact_propagation"].update({
+                "scan_status": "not_applicable",
+                "reason": "no_changed_files",
+            })
+            log.info("  git diff 无变更文件 → impact scan_status=not_applicable")
+            return ctx
+
+        # ── 第一层: 直接命中 Controller → 方法级选择（P1-6） ──
+        # 优先按 `git diff -U0` 的变更行号定位到 Controller 内具体方法；无法定位
+        # （纯删除 / 结构性变更 / 读取失败）时按整类回退，并在 selection_notes 留痕。
         direct_refs: list[str] = []
-        for i in registry.get("interfaces", []):
-            controller = i.get("controller", "")
-            for sym in changed_symbols:
-                if sym == controller or (sym and controller and sym in controller):
-                    direct_refs.append(i["id"])
-                    ctx["api_references_with_source"].append({
-                        "id": i["id"],
-                        "source": "direct",
-                        "changed_symbol": sym,
-                        "file_in_diff": any(
-                            fp.endswith(sym + ".java") or sym in fp
-                            for fp in changed_files
-                        ),
+        interfaces = list(registry.get("interfaces", []))
+        covered_symbols: set[str] = set()
+        granularities: list[str] = []
+
+        for fp, sym in file_symbols.items():
+            intfs = [i for i in interfaces if _controller_matches(i, sym)]
+            if not intfs:
+                continue
+            covered_symbols.add(sym)
+            ranges = _git_changed_line_ranges(repo_path, git_diff_range, fp)
+            if ranges is None:
+                selected, gran, reason = [str(i["id"]) for i in intfs], "class_level", "git_diff_unavailable"
+            else:
+                selected, gran, reason = select_method_level_interfaces(intfs, ranges)
+            granularities.append(gran)
+            if reason:
+                ctx["selection_notes"].append({"file": fp, "symbol": sym,
+                                               "granularity": gran, "reason": reason})
+                log.info("  P1-6 方法级选择回退整类: %s (%s)", fp, reason)
+            for api_id in selected:
+                if api_id in direct_refs:
+                    continue
+                direct_refs.append(api_id)
+                ctx["api_references_with_source"].append({
+                    "id": api_id,
+                    "source": "direct",
+                    "changed_symbol": sym,
+                    "file_in_diff": True,
+                    "selection_granularity": gran,
+                })
+
+        # 兜底：变更文件不可读或符号未能落到文件映射时，沿用整类匹配
+        for sym in changed_symbols:
+            if sym in covered_symbols:
+                continue
+            for i in interfaces:
+                if _controller_matches(i, sym):
+                    if i["id"] not in direct_refs:
+                        direct_refs.append(i["id"])
+                        ctx["api_references_with_source"].append({
+                            "id": i["id"],
+                            "source": "direct",
+                            "changed_symbol": sym,
+                            "file_in_diff": True,
+                            "selection_granularity": "class_level",
+                        })
+                    ctx["selection_notes"].append({
+                        "file": "", "symbol": sym,
+                        "granularity": "class_level", "reason": "unmapped_changed_symbol",
                     })
+                    granularities.append("class_level")
                     break
 
+        if not granularities:
+            ctx["selection_granularity"] = "class_level"
+        elif all(g == "method_level" for g in granularities):
+            ctx["selection_granularity"] = "method_level"
+        elif all(g == "class_level" for g in granularities):
+            ctx["selection_granularity"] = "class_level"
+        else:
+            ctx["selection_granularity"] = "mixed"
+
         # ── 第二层: 反向调用图 → 间接传播到 Service 等层变更影响的接口 ──
-        indirect_refs, indirect_records = _propagate_indirect_impact_via_call_graph(
+        indirect_refs, indirect_records, trace = _propagate_indirect_impact_via_call_graph(
             repo_path, git_diff_range, registry, direct_refs,
         )
         ctx["api_references_with_source"].extend(indirect_records)
@@ -1276,15 +1513,27 @@ def build_change_context(repo_path: str | None, git_diff_range: str | None,
         # 合并 + 去重（保持顺序: direct 在前，indirect 在后）
         merged = list(dict.fromkeys(direct_refs + indirect_refs))
         ctx["api_references"] = merged
-        ctx["impact_propagation"]["direct_count"] = len(direct_refs)
-        ctx["impact_propagation"]["indirect_count"] = len(indirect_refs)
-        if not indirect_refs and git_diff_range:
-            ctx["impact_propagation"]["indirect_degraded"] = True
+        # P1-4：回写调用图与扫描完整性，供负向回归/审计/后续建模复用
+        ctx["lightweight_call_graph"] = trace.get("call_graph") or {
+            "nodes": [], "edges": [], "impact_paths": []}
+        ctx["impact_propagation"].update({
+            "direct_count": len(direct_refs),
+            "indirect_count": len(indirect_refs),
+            "scan_status": trace.get("scan_status", "degraded"),
+            "scan_complete": bool(trace.get("scan_complete")),
+            "reason": trace.get("reason", ""),
+            "changed_node_count": trace.get("changed_node_count", 0),
+            "caller_symbols": trace.get("caller_symbols", []),
+            # P1-5：只有扫描不完整/失败才标 degraded；确无间接影响不是异常
+            "indirect_degraded": trace.get("scan_status") in ("partial", "degraded"),
+        })
 
         log.info(
-            "  git diff: %d changed_files, %d changed_symbols → direct=%d, indirect=%d, total api_references=%d",
+            "  git diff: %d changed_files, %d changed_symbols → direct=%d, indirect=%d, "
+            "total api_references=%d, scan_status=%s",
             len(changed_files), len(changed_symbols),
             len(direct_refs), len(indirect_refs), len(merged),
+            ctx["impact_propagation"]["scan_status"],
         )
 
         # 4.2: opentia 交叉验证 + SemaDiff 语义标记
@@ -1363,6 +1612,9 @@ def main() -> int:
     ap.add_argument("--prev-registry", default=None, help="上一版 api_registry.json（diff 用）")
     ap.add_argument("--git-diff", default=None, help="Git diff range (e.g. main...feature/x)")
     ap.add_argument("--repo-path", default=None, help="Git 仓库路径（仅 change_driven 模式使用）")
+    ap.add_argument("--git-diff-policy", default="fail", choices=["fail", "allow_full"],
+                    help="P1-8: 变更范围不可用时的策略。fail=阻断（默认，fail closed）；"
+                         "allow_full=降级为全量并显式告警")
     ap.add_argument("--pipeline-mode", default="auto", choices=["auto", "full", "change_driven"],
                     help="full: 跳过 change_context；change_driven: 仅显式 git-diff 或该模式下才启用 git")
     ap.add_argument("--change-context", default=None, help="已有的 change_context.json 路径（structured 模式）")
@@ -1425,7 +1677,12 @@ def main() -> int:
         change_context = build_change_context(args.repo_path, _git_diff, registry,
                                               use_opentia=args.use_opentia)
         if change_context is None:
-            log.warning("  git 变更范围不可用 → change_context=null，下游按全量执行")
+            # P1-8：默认 fail closed，防止预期的小回归静默变成昂贵全量回归
+            if args.git_diff_policy == "fail":
+                log.error("  git 变更范围不可用（range=%s）→ 按 --git-diff-policy=fail 阻断",
+                          _git_diff)
+                return 5
+            log.warning("  git 变更范围不可用 → change_context=null，按 allow_full 降级为全量")
 
     log.info("Step 4: diff_report")
     diff_report = build_diff_report(registry, args.prev_registry)

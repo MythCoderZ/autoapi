@@ -31,7 +31,7 @@ from .variable_pool import VariablesPool
 log = logging.getLogger("engine.self_heal")
 
 DEFAULT_RETRY_CODES = [408, 409, 429, 500, 502, 503, 504]
-DEFAULT_ACTIONS = ["refresh_auth", "reseed_data", "wait_for_upstream"]
+DEFAULT_ACTIONS = ["refresh_auth", "wait_for_upstream"]
 
 
 def _retryable_status(status_code: int | None, retry_codes: list[int]) -> bool:
@@ -91,11 +91,12 @@ def _run_action(action: str, step: dict, auth_handler: AuthHandler,
                      auth_ref, len(token or ""))
             return True  # 重登本身成功即视为可继续；token 无效会在下次请求暴露
         if action == "reseed_data":
-            # DbHelper 不持有业务种子；种子由 prep 阶段注入。此处仅重放 prep 阶段
-            # 的 DB 清理逻辑（若 step 声明了 db_setup）。实际重播由 engine_runner
-            # 的 prep 阶段完成，这里仅确保连接池可用。
-            log.info("[SELF_HEAL] reseed_data scenario=%s (重放 prep 由 runner 负责)", scenario_id)
-            return True
+            # P1-12：reseed_data 尚未真正实现（DbHelper 不持有业务种子）。
+            # 旧实现返回 True 属于“名实不符”的假自愈；这里明确标记 unsupported 并中断，
+            # 避免把 sleep+重试误报为“数据自愈成功”。
+            log.warning("[SELF_HEAL] reseed_data 未实现（unsupported）scenario=%s，"
+                        "如需数据恢复请使用 prep/db_setup 或重新初始化环境", scenario_id)
+            return False
         if action == "wait_for_upstream":
             # 轮询等待上游：默认 sleep 一小段模拟等待（不阻塞 CI 太久）
             time.sleep(0.5)
@@ -104,8 +105,9 @@ def _run_action(action: str, step: dict, auth_handler: AuthHandler,
         if action == "sleep":
             time.sleep(0.3)
             return True
-        log.warning("[SELF_HEAL] unknown action skipped: %s", action)
-        return True  # 未知动作不中断，避免配置拼写导致整体失败
+        # P1-12：未知动作标记 unsupported，不默认放行
+        log.warning("[SELF_HEAL] unknown/unsupported action: %s", action)
+        return False
     except Exception as exc:  # noqa: BLE001
         log.warning("[SELF_HEAL] action '%s' FAILED: %s", action, exc)
         return False

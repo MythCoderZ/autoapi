@@ -40,20 +40,15 @@ log = logging.getLogger("pipeline")
 SCRIPT_DIR = Path(__file__).resolve().parent
 API_ROOT = SCRIPT_DIR.parent.parent
 
-# 环境就绪检查（项目开始前）：bootstrap 位于 api-test-pipeline/（编排层），
-# orchestrator 作为唯一入口做全量探测：核心 + 执行器 + 数据库 + 可选增强。
-# 缺失依赖默认自动安装；自动安装失败则退出（不进入流水线）。
+# 环境就绪检查（项目开始前）：bootstrap 位于 api-test-pipeline/（编排层）。
+# P1-9：不再在模块导入时做全量探测；改为解析参数后按所选模式/阶段检查依赖，
+# 避免 codegen 模式被无关的 HTTP/DB 依赖阻断。
 PIPELINE_ROOT = SCRIPT_DIR.parent  # api-test-pipeline
+sys.path.insert(0, str(PIPELINE_ROOT))
 try:
-    sys.path.insert(0, str(PIPELINE_ROOT))
-    from bootstrap import ensure_deps
-    if not ensure_deps(require_http=True, require_db=True,
-                       optional=["tree_sitter", "tree_sitter_java"]):
-        log.error("环境就绪检查未通过（自动安装失败），请手动安装缺失依赖后重试")
-        sys.exit(3)
+    from bootstrap import ensure_deps  # noqa: E402
 except ImportError:
-    log.error("bootstrap 缺失，无法校验依赖；请确认 api-test-pipeline 包含 bootstrap.py")
-    sys.exit(3)
+    ensure_deps = None  # 延迟到 _ensure_environment 报错
 
 # 与 detector/analyzer 共用的统计规则（Wilson 下界）
 try:
@@ -90,32 +85,85 @@ def _run(cmd: list[str], cwd: str | None = None) -> tuple[int, str]:
         return -2, "not found"
 
 
-def _git_ensure_branch(repo_path: str, branch: str) -> bool:
+def _ensure_environment(args: argparse.Namespace) -> bool:
+    """P1-9：按所选模式/阶段检查依赖，而非固定要求 HTTP+DB。
+
+    - engine 执行器才需要 requests/jsonschema；
+    - 只有显式传 --db-config 才需要数据库驱动；
+    - codegen 模式只需要核心依赖 + yaml/jinja2。
+    """
+    if ensure_deps is None:
+        log.error("bootstrap 缺失，无法校验依赖；请确认 api-test-pipeline 包含 bootstrap.py")
+        return False
+    require_http = args.runner == "engine"
+    require_db = bool(args.db_config)
+    ok = ensure_deps(require_http=require_http, require_db=require_db,
+                     optional=["tree_sitter", "tree_sitter_java"],
+                     auto_install=not args.no_auto_install)
+    if not ok:
+        log.error("环境就绪检查未通过（auto_install=%s），请安装缺失依赖后重试",
+                  not args.no_auto_install)
+    return ok
+
+
+def _git_verify_branch(repo_path: str, branch: str, allow_checkout: bool) -> bool:
+    """P1-7：默认只读校验分支，不做 fetch/checkout/pull。
+
+    CI 应使用调用方已检出的不可变 commit；只有显式 --allow-checkout 才切换分支。
+    分支不符时默认失败，避免分析到错误代码。
+    """
     try:
         r = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=repo_path,
                            capture_output=True, text=True, timeout=30)
         if r.returncode != 0:
             log.error("  not a git repo: %s", repo_path)
             return False
-        _run(["git", "fetch", "--all"], cwd=repo_path)
-        local_check = subprocess.run(
+        cur = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_path,
+                             capture_output=True, text=True, timeout=10).stdout.strip()
+        if cur == branch:
+            log.info("  current branch: %s (read-only)", cur)
+            return True
+        if not allow_checkout:
+            log.error("  当前分支 '%s' 与期望分支 '%s' 不一致；"
+                      "默认只读分析，不自动 checkout（可用 --allow-checkout 显式切换）",
+                      cur, branch)
+            return False
+        log.warning("  --allow-checkout: 切换分支 %s -> %s", cur, branch)
+        local = subprocess.run(
             ["git", "show-ref", "--verify", "--quiet", "refs/heads/" + branch],
             cwd=repo_path, capture_output=True, timeout=10,
         )
-        if local_check.returncode == 0:
+        if local.returncode == 0:
             rc, _ = _run(["git", "checkout", branch], cwd=repo_path)
         else:
             rc, _ = _run(["git", "checkout", "-b", branch, "origin/" + branch], cwd=repo_path)
-        if rc != 0:
-            return False
-        _run(["git", "pull"], cwd=repo_path)
-        cur = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_path,
-                             capture_output=True, text=True, timeout=10).stdout.strip()
-        log.info("  current branch: %s", cur)
-        return True
+        return rc == 0
     except Exception as e:
         log.error("  git failed: %s", e)
         return False
+
+
+def _git_rev(repo_path: str, ref: str) -> str | None:
+    try:
+        r = subprocess.run(["git", "rev-parse", ref], cwd=repo_path,
+                           capture_output=True, text=True, timeout=15)
+        return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _git_base_head(repo_path: str, branch: str | None, git_diff: str | None) -> dict:
+    """记录 base/head SHA，便于复现与审计。"""
+    info: dict[str, Any] = {"base_sha": None, "head_sha": None, "branch": branch,
+                            "git_diff": git_diff}
+    if git_diff and ("..." in git_diff or ".." in git_diff):
+        sep = "..." if "..." in git_diff else ".."
+        base, head = git_diff.split(sep, 1)
+        info["base_sha"] = _git_rev(repo_path, base or "HEAD")
+        info["head_sha"] = _git_rev(repo_path, head or "HEAD")
+    else:
+        info["head_sha"] = _git_rev(repo_path, branch or "HEAD")
+    return info
 
 
 def _git_diff_range(repo_path: str, branch: str) -> str | None:
@@ -155,14 +203,15 @@ def step_detector(repo_path: str, focus: str | None, out_dir: Path,
 
 
 def step_analyzer(registry_path: Path, git_diff: str | None, repo_path: str | None,
-                  out_dir: Path, pipeline_mode: str = "full") -> bool:
+                  out_dir: Path, pipeline_mode: str = "full",
+                  git_diff_policy: str = "fail") -> bool:
     log.info("=== Step 2: api-impact-analyzer ===")
     d = out_dir / "analyzer"
     d.mkdir(parents=True, exist_ok=True)
     mode = "change_driven" if pipeline_mode == "change_driven" else "full"
     cmd = [sys.executable, str(API_ROOT / "api-impact-analyzer" / "scripts" / "analyzer.py"),
            "--registry", str(registry_path), "--output", str(d),
-           "--pipeline-mode", mode]
+           "--pipeline-mode", mode, "--git-diff-policy", git_diff_policy]
     if git_diff:
         cmd += ["--git-diff", git_diff]
     if repo_path:
@@ -186,7 +235,10 @@ def step_governance(odg_path: Path, out_dir: Path) -> None:
 
 
 def step_modeler(registry_path: Path, odg_path: Path, cc_path: Path | None,
-                 user_stories: str | None, strategy: str, out_dir: Path) -> bool:
+                 user_stories: str | None, strategy: str, out_dir: Path,
+                 flow_chains: str | None = None, flow_publish: str = "draft",
+                 samples: str | None = None, flow_data: str | None = None,
+                 flow_db: str | None = None, trial_env: str | None = None) -> bool:
     log.info("=== Step 3: api-scenario-modeler ===")
     d = out_dir / "modeler"
     d.mkdir(parents=True, exist_ok=True)
@@ -197,6 +249,18 @@ def step_modeler(registry_path: Path, odg_path: Path, cc_path: Path | None,
         cmd += ["--change-context", str(cc_path)]
     if user_stories:
         cmd += ["--user-stories", user_stories]
+    # P1-1：把 flow 资产与发布策略接入主流水线，让已确认链真正进入主回归
+    if flow_chains:
+        cmd += ["--flow-chains", flow_chains]
+    cmd += ["--flow-publish", flow_publish]
+    if samples:
+        cmd += ["--samples", samples]
+    if flow_data:
+        cmd += ["--flow-data", flow_data]
+    if flow_db:
+        cmd += ["--flow-db", flow_db]
+    if trial_env:
+        cmd += ["--trial-env", trial_env]
     rc, _ = _run(cmd)
     return rc == 0
 
@@ -220,6 +284,84 @@ def _collect_scenario_dirs(*dirs: Path) -> list[Path]:
         if sub.is_dir():
             result.append(sub)
     return result
+
+
+def _merge_scenarios_safe(scenario_dirs: list[Path], merged_dir: Path,
+                          allow_duplicate_content: bool = False) -> dict:
+    """P0-3 修复: 安全合并场景 YAML，检测 basename 冲突并产出对账表。
+
+    规则:
+      - basename 唯一 → 直接复制
+      - basename 相同，内容 hash 相同 → 去重（仅保留一份），记 dedup
+      - basename 相同，内容 hash 不同 → 冲突，记 conflict；fail fast 除非 allow_duplicate_content=True
+      - 返回对账: discovered, deduped, conflicts, copied
+    """
+    import hashlib
+
+    merged_dir.mkdir(parents=True, exist_ok=True)
+    # basename -> list of (src_path, content_hash)
+    name_registry: dict[str, list[tuple[str, str]]] = {}
+    discovered = 0
+
+    for sd in scenario_dirs:
+        for root, _, files in os.walk(sd):
+            for f in files:
+                if not f.endswith((".yaml", ".yml")):
+                    continue
+                discovered += 1
+                src = os.path.join(root, f)
+                try:
+                    with open(src, "rb") as fh:
+                        content_hash = hashlib.sha256(fh.read()).hexdigest()
+                except OSError:
+                    content_hash = "unreadable"
+                name_registry.setdefault(f, []).append((src, content_hash))
+
+    copied = 0
+    deduped = 0
+    conflicts: list[dict] = []
+
+    for basename, entries in name_registry.items():
+        if len(entries) == 1:
+            src, _h = entries[0]
+            shutil.copy2(src, merged_dir / basename)
+            copied += 1
+            continue
+        # 多个同名文件 → 检查内容 hash
+        hashes = {h for _s, h in entries}
+        if len(hashes) == 1:
+            # 全部相同 → 去重，只拷一份
+            src, _h = entries[0]
+            shutil.copy2(src, merged_dir / basename)
+            copied += 1
+            deduped += len(entries) - 1
+            log.info("  场景去重: %s 有 %d 份相同内容，保留 1 份", basename, len(entries))
+        else:
+            # 不同内容 → 冲突
+            conflict_info = {
+                "basename": basename,
+                "entries": [{"src": s, "hash": h[:12]} for s, h in entries],
+            }
+            conflicts.append(conflict_info)
+            log.error("  场景同名冲突: %s —— %d 份不同内容", basename, len(entries))
+            for ci in conflict_info["entries"]:
+                log.error("    -> %s (sha256=%s...)", ci["src"], ci["hash"])
+
+    # 对账表
+    audit = {
+        "discovered": discovered,
+        "copied": copied,
+        "deduped": deduped,
+        "conflicts": conflicts,
+        "conflict_count": len(conflicts),
+    }
+    if conflicts and not allow_duplicate_content:
+        log.error("  场景合并失败: %d 个 basename 冲突 —— 输入 %d 条，冲突 %d，去重 %d，成功 %d",
+                  len(conflicts), discovered, len(conflicts), deduped, copied)
+        return audit  # caller 检查 conflict_count 决定是否 fail
+    log.info("  场景合并对账: 发现 %d，复制 %d，去重 %d，冲突 %d",
+             discovered, copied, deduped, len(conflicts))
+    return audit
 
 
 def _has_yaml(root: Path) -> bool:
@@ -309,27 +451,50 @@ def _apply_predict_focus(cc_path: Path, focus: list[str], out_dir: Path) -> Path
     return merged_path
 
 
+def _change_scope_is_empty(cc_path: Path | None) -> bool:
+    """change_driven 下是否确实没有需要测试的变更接口。
+
+    只有 change_context.api_references 为空（无变更 / 变更未命中接口）才允许
+    零场景通过；无法读取或存在接口引用时必须按生成失败处理，避免假绿灯。
+    """
+    if not cc_path or not Path(cc_path).is_file():
+        return False
+    try:
+        with open(cc_path, encoding="utf-8") as f:
+            cc = json.load(f) or {}
+    except (OSError, ValueError):
+        return False
+    return not (cc.get("api_references") or [])
+
+
 def step_engine_runner(scenario_dirs: list[Path], base_url: str, db_config: str | None,
-                       out_dir: Path, registry_path: Path | None = None) -> tuple[bool, Path]:
+                       out_dir: Path, registry_path: Path | None = None,
+                       allow_empty: bool = False,
+                       allow_schema_fail: bool = False) -> tuple[bool, Path]:
     log.info("=== Step 5a: engine_runner (Python requests) ===")
     d = out_dir / "engine"
     d.mkdir(parents=True, exist_ok=True)
+    # P0-2.3 修复: 空场景目录需区分原因，不可一律视为成功跳过。
+    # 仅当调用方确认“变更范围内没有接口”时才允许空集通过；
+    # 其余情况（生成失败、全部被过滤、产物丢失）一律阻断。
     if not scenario_dirs:
-        log.warning("  no scenario dirs -> skip")
-        return True, d
+        if allow_empty:
+            log.warning("  no scenario dirs —— 变更范围内无接口，视为无需测试")
+            return True, d
+        log.error("  no scenario dirs —— 模型生成失败或全部被过滤，阻断流水线")
+        return False, d
 
     merged = d / "all_scenarios"
     if merged.is_dir():
         shutil.rmtree(merged)
-    merged.mkdir(parents=True, exist_ok=True)
-    for sd in scenario_dirs:
-        for root, _, files in os.walk(sd):
-            for f in files:
-                if f.endswith((".yaml", ".yml")):
-                    src = os.path.join(root, f)
-                    dest = merged / f
-                    if not dest.exists():
-                        shutil.copy2(src, dest)
+    # P0-3 修复: 使用安全合并，检测 basename 冲突，产出对账表
+    merge_audit = _merge_scenarios_safe(scenario_dirs, merged)
+    (d / "merge_audit.json").write_text(
+        json.dumps(merge_audit, ensure_ascii=False, indent=2), encoding="utf-8")
+    if merge_audit.get("conflict_count", 0) > 0:
+        log.error("  场景合并有 %d 个 basename 冲突 —— 阻断执行（详见 merge_audit.json）",
+                  merge_audit["conflict_count"])
+        return False, d
 
     base_cmd = [sys.executable, str(API_ROOT / "api-scenario-runner" / "scripts" / "engine_runner.py"),
                 str(merged), "--base-url", base_url]
@@ -356,10 +521,13 @@ def step_engine_runner(scenario_dirs: list[Path], base_url: str, db_config: str 
     # N2 隔离执行闭环：主回归（main）跳过隔离簇，避免 flaky 反复红灯淹没信号。
     cmd = base_cmd + ["--output", str(d), "--suite", "main"]
     rc, _ = _run(cmd)
-    # rc==3 表示用例结构问题（schema/hermetic），异常场景已跳过，不阻断流水线；
-    # 仅非预期退出码（如崩溃）才判本步失败。
+    # P0-2.2 修复: rc==3 表示用例结构问题（schema/hermetic），属于"生成器产出非法场景"，
+    # 默认阻断流水线；仅当显式传入 --allow-schema-fail 时降级为告警。
     if rc == 3:
-        log.warning("  engine_runner 返回 3（用例结构问题，已跳过异常场景，不阻断流水线）")
+        if not allow_schema_fail:
+            log.error("  engine_runner 返回 3（用例结构问题: schema/hermetic 检查失败，阻断流水线）")
+            return False, d
+        log.warning("  engine_runner 返回 3（用例结构问题，已显式 --allow-schema-fail 放行）")
     elif rc != 0:
         return False, d
 
@@ -375,24 +543,30 @@ def step_engine_runner(scenario_dirs: list[Path], base_url: str, db_config: str 
 
 def step_codegen_runner(scenario_dirs: list[Path], framework: str, codegen_output: str,
                         out_dir: Path, layout: str = "layered",
-                        per_scenario: bool = False) -> tuple[bool, Path]:
+                        per_scenario: bool = False,
+                        allow_empty: bool = False) -> tuple[bool, Path]:
     log.info("=== Step 5b: codegen_runner (Java + TestNG) ===")
     d = out_dir / "codegen"
     d.mkdir(parents=True, exist_ok=True)
+    # P0-2.3 修复: 空场景需区分原因，与 engine_runner 一致。
     if not scenario_dirs:
-        log.warning("  no scenario dirs -> skip")
-        return True, d
+        if allow_empty:
+            log.warning("  no scenario dirs —— 变更范围内无接口，视为无需测试")
+            return True, d
+        log.error("  no scenario dirs —— 模型生成失败或全部被过滤，阻断流水线")
+        return False, d
 
     merged = d / "all_scenarios"
     if merged.is_dir():
         shutil.rmtree(merged)
-    merged.mkdir(parents=True, exist_ok=True)
-    for sd in scenario_dirs:
-        for root, _, files in os.walk(sd):
-            for f in files:
-                if f.endswith((".yaml", ".yml")):
-                    src = os.path.join(root, f)
-                    shutil.copy2(src, merged / f)
+    # P0-3 修复: codegen 同样使用安全合并，冲突不静默覆盖
+    merge_audit = _merge_scenarios_safe(scenario_dirs, merged)
+    (d / "merge_audit.json").write_text(
+        json.dumps(merge_audit, ensure_ascii=False, indent=2), encoding="utf-8")
+    if merge_audit.get("conflict_count", 0) > 0:
+        log.error("  场景合并有 %d 个 basename 冲突 —— 阻断执行（详见 merge_audit.json）",
+                  merge_audit["conflict_count"])
+        return False, d
 
     out = Path(codegen_output) if codegen_output else (d / "generated")
     out.mkdir(parents=True, exist_ok=True)
@@ -754,6 +928,55 @@ def step_feedback(odg_path: Path, runner_out: Path, out_dir: Path) -> Path | Non
     return fb_path
 
 
+def _write_gate_decision(out_dir: Path, pipeline_mode: str, stages: dict[str, bool],
+                         runner_out: Path | None, git_info: dict) -> dict:
+    """P0-2/P1：输出机器可读的门禁决策，说明通过/阻断及全部触发原因。"""
+    blockers: list[str] = []
+    for name, ok in stages.items():
+        if not ok:
+            blockers.append(f"stage_failed:{name}")
+
+    runner_status = None
+    if runner_out and runner_out.is_dir():
+        er = runner_out / "execution_report.json"
+        if er.is_file():
+            try:
+                with open(er, encoding="utf-8") as f:
+                    rep = json.load(f)
+                runner_status = rep.get("final_status") or rep.get("final_exit_code")
+                bad_status = {"defect_found", "not_verified", "failed", "real_bug"}
+                for r in rep.get("scenarios") or rep.get("scenario_reports") or []:
+                    st = r.get("status") or r.get("final_status")
+                    if st in bad_status:
+                        blockers.append(f"scenario_status:{st}")
+                        break
+                if rep.get("failed_scenarios"):
+                    blockers.append(f"failed_scenarios:{rep['failed_scenarios']}")
+                if rep.get("defect_scenarios"):
+                    blockers.append(f"defect_scenarios:{rep['defect_scenarios']}")
+                if rep.get("not_verified_scenarios"):
+                    blockers.append(f"not_verified_scenarios:{rep['not_verified_scenarios']}")
+            except (OSError, ValueError):
+                blockers.append("execution_report_unreadable")
+
+    decision = {
+        "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "pipeline_mode": pipeline_mode,
+        "decision": "passed" if not blockers else "blocked",
+        "blockers": sorted(set(blockers)),
+        "stages": stages,
+        "runner_final_status": runner_status,
+        "git": git_info,
+    }
+    with open(out_dir / "gate_decision.json", "w", encoding="utf-8") as f:
+        json.dump(decision, f, ensure_ascii=False, indent=2)
+    if blockers:
+        log.error("  gate_decision=blocked: %s", ", ".join(sorted(set(blockers))))
+    else:
+        log.info("  gate_decision=passed")
+    return decision
+
+
 def _write_summary(out_dir: Path, pipeline_mode: str, runner_mode: str,
                    ok_det: bool, ok_ana: bool, ok_mod: bool, ok_neg: bool, ok_run: bool,
                    runner_out: Path | None) -> None:
@@ -786,6 +1009,24 @@ def main() -> int:
     ap.add_argument("--repo-path", required=True)
     ap.add_argument("--branch", default=None)
     ap.add_argument("--git-diff", default=None)
+    ap.add_argument("--allow-checkout", action="store_true",
+                    help="P1-7：允许切换分支（默认只读，不在 CI 中 checkout/pull）")
+    ap.add_argument("--no-auto-install", action="store_true",
+                    help="P1-9：缺失依赖不自动 pip install（CI/生产推荐）")
+    ap.add_argument("--git-diff-policy", default="fail", choices=["fail", "allow_full"],
+                    help="P1-8：变更范围不可用时的策略，默认 fail（fail closed）")
+    ap.add_argument("--allow-schema-fail", action="store_true",
+                    help="P0-2：用例结构问题（rc=3）仅告警不阻断（默认阻断）")
+    ap.add_argument("--allow-empty", action="store_true",
+                    help="P0-2：允许零场景通过（默认仅 change_driven 且无变更接口时允许）")
+    ap.add_argument("--flow-chains", default=None, help="P1-1：人工业务链 flow_chains.yaml 路径")
+    ap.add_argument("--flow-publish", default="draft", choices=["draft", "auto"],
+                    help="P1-1：flow 发布策略（confirmed 链始终发布；auto=draft 也发布）")
+    ap.add_argument("--samples", default=None, help="样本目录/HAR（仅证据与样例）")
+    ap.add_argument("--flow-data", default=None, help="flow_data.yaml（人工数据）")
+    ap.add_argument("--flow-db", default=None, help="flow_db.yaml（只读 schema 配置）")
+    ap.add_argument("--trial-env", default=None,
+                    help="flow 试运行环境 base URL（显式提供才启用试运行纠错）")
     ap.add_argument("--user-stories", default=None)
     ap.add_argument("--runner", default="engine", choices=["engine", "codegen"])
     ap.add_argument("--codegen-framework", default="restassured_testng")
@@ -834,6 +1075,10 @@ def main() -> int:
                     help="L6 生成单文件静态 HTML 报告（默认关，纯展示层）")
     args = ap.parse_args()
 
+    # P1-9：解析参数后再做按阶段环境检查
+    if not _ensure_environment(args):
+        return 3
+
     # L3：--from-step 转成前置阶段的跳过标志；未提供时不改变任何默认行为。
     _from_idx = -1
     _STAGES = ["detector", "analyzer", "modeler", "neg-modeler", "runner"]
@@ -863,12 +1108,14 @@ def main() -> int:
     log.info("+--------------------------------------------------+")
 
     git_diff = args.git_diff
+    git_info: dict[str, Any] = {}
 
     if args.pipeline == "change_driven":
         if args.branch:
-            log.info("--- Git checkout: %s ---", args.branch)
-            if not _git_ensure_branch(repo_path, args.branch):
-                log.warning("  branch checkout failed, continue on current")
+            log.info("--- Git 分支校验（默认只读）: %s ---", args.branch)
+            if not _git_verify_branch(repo_path, args.branch, args.allow_checkout):
+                log.error("  分支校验失败 -> 终止（避免分析错误代码）")
+                return 2
             if not git_diff:
                 git_diff = _git_diff_range(repo_path, args.branch)
                 if git_diff:
@@ -878,6 +1125,8 @@ def main() -> int:
         else:
             log.error("  change_driven requires --branch or --git-diff")
             return 2
+    git_info = _git_base_head(repo_path, args.branch, git_diff)
+    log.info("  git base/head: %s / %s", git_info.get("base_sha"), git_info.get("head_sha"))
 
     # Stage 1: detector
     if args.skip_detector:
@@ -885,26 +1134,11 @@ def main() -> int:
         log.info("--- Step 1: detector (skip) ---")
         ok_det = det_dir.is_dir() and (det_dir / "api_registry.json").is_file()
     else:
-        # change_driven 增强: 用户没显式传 --focus 时，从 git diff 自动推导 detector --focus
-        _detector_focus = args.focus
-        if args.pipeline == "change_driven" and not _detector_focus and git_diff:
-            try:
-                _r = subprocess.run(
-                    ["git", "diff", "--name-only", git_diff],
-                    cwd=repo_path, capture_output=True, text=True, timeout=30,
-                )
-                if _r.returncode == 0:
-                    _java_changed = [
-                        l.strip() for l in _r.stdout.splitlines()
-                        if l.strip().endswith(".java")
-                    ]
-                    if _java_changed:
-                        _detector_focus = ",".join(_java_changed)
-                        log.info("  change_driven 自动推导 detector --focus: %d 个变更 .java 文件",
-                                 len(_java_changed))
-            except Exception as exc:
-                log.info("  change_driven 自动 focus 推导失败（降级全量）: %s", exc)
-        ok_det = step_detector(repo_path, _detector_focus, out_dir, frontend=args.frontend,
+        # P0-1 修复: change_driven 模式下 detector 始终做全量扫描，git diff 仅传给 analyzer 做影响选择。
+        # 原因: registry 是全量 Controller 接口索引，是 analyzer 反向调用图传播的桥梁基础。
+        # 若用变更文件缩小 focus，Service-only 变更时 registry 为空会导致间接影响传播完全失效。
+        # 用户显式传 --focus 时仍按用户意图过滤；自动 focus 不再由 change_driven 推导。
+        ok_det = step_detector(repo_path, args.focus, out_dir, frontend=args.frontend,
                                no_business_knowledge=args.no_business_knowledge)
 
     reg_path = out_dir / "detector" / "api_registry.json"
@@ -918,7 +1152,8 @@ def main() -> int:
         log.info("--- Step 2: analyzer (skip) ---")
         ok_ana = ana_dir.is_dir() and (ana_dir / "odg.json").is_file()
     else:
-        ok_ana = step_analyzer(reg_path, git_diff, repo_path, out_dir, args.pipeline)
+        ok_ana = step_analyzer(reg_path, git_diff, repo_path, out_dir, args.pipeline,
+                               git_diff_policy=args.git_diff_policy)
 
     odg_path = out_dir / "analyzer" / "odg.json"
     enriched_path = out_dir / "analyzer" / "enriched_registry.json"
@@ -974,7 +1209,10 @@ def main() -> int:
             log.error("  from-step 复用失败：modeler 场景产物缺失")
             return 6
     else:
-        ok_mod = step_modeler(enriched_path, odg_path, cc_path, args.user_stories, strategy, out_dir)
+        ok_mod = step_modeler(enriched_path, odg_path, cc_path, args.user_stories, strategy, out_dir,
+                              flow_chains=args.flow_chains, flow_publish=args.flow_publish,
+                              samples=args.samples, flow_data=args.flow_data,
+                              flow_db=args.flow_db, trial_env=args.trial_env)
 
     # Stage 4: negative modeler
     if skip_neg_modeler:
@@ -1009,14 +1247,21 @@ def main() -> int:
 
     ok_run = False
     runner_out: Path | None = None
+    # P0-2.3: 零场景只有在 change_driven 且变更范围内确实没有接口时才允许；
+    # 其余情况（生成失败/全部过滤/产物丢失）必须阻断，避免假绿灯。
+    _allow_empty = args.allow_empty or (
+        args.pipeline == "change_driven" and _change_scope_is_empty(cc_path))
     if args.runner == "engine":
         ok_run, runner_out = step_engine_runner(sc_dirs, args.base_url, args.db_config, out_dir,
-                                                registry_path=reg_path)
+                                                registry_path=reg_path,
+                                                allow_empty=_allow_empty,
+                                                allow_schema_fail=args.allow_schema_fail)
     else:
         cgo = args.codegen_output or str(out_dir / "codegen" / "generated")
         ok_run, runner_out = step_codegen_runner(sc_dirs, args.codegen_framework, cgo, out_dir,
                                                  layout=args.codegen_layout,
-                                                 per_scenario=args.codegen_per_scenario)
+                                                 per_scenario=args.codegen_per_scenario,
+                                                 allow_empty=_allow_empty)
         # 若用户已在该目录跑过 mvn test，自动把 Surefire XML 回填为步骤级报告
         if runner_out:
             _import_codegen_surefire(runner_out)
@@ -1047,6 +1292,23 @@ def main() -> int:
     _write_freshness(out_dir, freshness_records)
 
     _write_summary(out_dir, args.pipeline, args.runner, ok_det, ok_ana, ok_mod, ok_neg, ok_run, runner_out)
+    # P0-2/P1：机器可读门禁决策（说明通过/阻断及全部触发原因）
+    gate = _write_gate_decision(
+        out_dir, args.pipeline,
+        {"detector": ok_det, "analyzer": ok_ana, "modeler": ok_mod,
+         "neg_modeler": ok_neg, "runner": ok_run},
+        runner_out, git_info)
+    summary_path = out_dir / "pipeline_summary.json"
+    if summary_path.is_file():
+        try:
+            with open(summary_path, encoding="utf-8") as f:
+                summary = json.load(f)
+            summary["git"] = git_info
+            summary["gate_decision"] = gate.get("decision")
+            with open(summary_path, "w", encoding="utf-8") as f:
+                json.dump(summary, f, ensure_ascii=False, indent=2)
+        except (OSError, ValueError):
+            pass
 
     log.info("+--------------------------------------------------+")
     log.info("|  Pipeline Finished                                |")
@@ -1062,7 +1324,8 @@ def main() -> int:
         log.info("|  runner_out:  %s", str(runner_out))
     log.info("+--------------------------------------------------+")
 
-    return 0 if (ok_det and ok_ana and ok_mod and ok_neg and ok_run) else 1
+    return 0 if (ok_det and ok_ana and ok_mod and ok_neg and ok_run
+                 and gate.get("decision") != "blocked") else 1
 
 
 if __name__ == "__main__":

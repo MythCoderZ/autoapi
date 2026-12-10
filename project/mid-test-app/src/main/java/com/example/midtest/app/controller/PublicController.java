@@ -15,6 +15,8 @@ import javax.validation.constraints.Max;
 import javax.validation.constraints.Min;
 import javax.validation.constraints.Positive;
 import javax.validation.constraints.Size;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/public")
@@ -43,5 +45,34 @@ public class PublicController {
     @GetMapping("/products/{id}")
     public Result<ProductVO> getProduct(@PathVariable @Positive(message = "商品ID必须为正数") Long id) {
         return Result.ok(productService.getPublic(id));
+    }
+
+    /**
+     * 回声接口：用于验证报告脱敏（token/phone 等敏感字段不得明文落盘）。
+     * 返回值中的 token/phone 均为演示用固定值，不涉及真实用户数据。
+     */
+    @GetMapping("/echo")
+    public Result<Map<String, Object>> echo(
+            @RequestParam(defaultValue = "ping") @Size(max = 50) String message) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("message", message);
+        payload.put("token", "demo-token-123456");
+        payload.put("phone", "13800000000");
+        payload.put("email", "demo@example.com");
+        return Result.ok(payload);
+    }
+
+    /**
+     * 带路径参数的回声接口：用于验证路径参数未解析时阻断（P1-14），
+     * 以及成功路径下的参数绑定。
+     */
+    @GetMapping("/echo/{id}")
+    public Result<Map<String, Object>> echoById(
+            @PathVariable @Positive(message = "ID必须为正数") Long id,
+            @RequestParam(defaultValue = "0") @Min(0) int times) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("id", id);
+        payload.put("times", times);
+        return Result.ok(payload);
     }
 }

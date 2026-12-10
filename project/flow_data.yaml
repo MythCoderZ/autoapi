@@ -1,0 +1,19 @@
+version: 1
+# 人工维护的流程测试数据（只读）。键名对应接口字段名；带 <stepIndex>_ 前缀可定位到具体步骤。
+# 用于补齐无法从源码枚举/样本/DB 推断的必填值，不覆盖已有样本证据。
+values:
+  username: alice
+  password: Alice@123
+  nickname: 测试昵称
+  email: alice@example.com
+  phone: "13800000002"
+  name: 张三
+  province: 广东省
+  city: 深圳市
+  district: 南山区
+  detail: 广东省深圳市南山区科技园1号
+  keyword: 键盘
+  page: 1
+  size: 10
+  message: pipeline-e2e
+  times: 1

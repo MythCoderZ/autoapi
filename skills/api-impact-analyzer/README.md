@@ -32,4 +32,7 @@ python scripts/analyzer.py \
 ## 输出
 - `enriched_registry.json`：富化接口知识库（含影响面）
 - `odg.json`：操作依赖图
-- `change_context.json`：变更上下文（change_driven 模式）
+- `change_context.json`：变更上下文（change_driven 模式）。`selection_granularity`
+  标明 Controller 变更的选择粒度：`method_level`（按 `git diff -U0` 行号定位到具体
+  方法）/ `class_level`（纯删除、结构性变更或无法解析 diff 时整类回退）/ `mixed`；
+  回退明细见 `selection_notes`。

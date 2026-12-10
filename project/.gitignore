@@ -1,6 +1,7 @@
 target/
 data/
 uploads/
+pipeline_output/
 *.log
 app.pid
 .idea/

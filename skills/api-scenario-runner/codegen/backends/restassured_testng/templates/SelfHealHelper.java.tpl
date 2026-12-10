@@ -130,8 +130,8 @@ public final class SelfHealHelper {
             case "sleep":
                 return sleepQuietly(cfg.retryIntervalMs);
             default:
-                Reporter.log("[SELF_HEAL] unknown action skipped: " + action, true);
-                return true; // 未知动作不中断，避免配置拼写导致整体失败
+                Reporter.log("[SELF_HEAL] unknown/unsupported action: " + action, true);
+                return false; // 未知动作标记 unsupported，与 Python 执行器保持一致
         }
     }
 
@@ -151,17 +151,16 @@ public final class SelfHealHelper {
         }
     }
 
-    /** 幂等自愈动作：重跑 prep 阶段 DB 清理 + 种子。 */
+    /** 幂等自愈动作：重跑 prep 阶段 DB 清理 + 种子。
+     *
+     * <p>P1-12：与 Python 执行器保持一致——Java 侧不持有业务种子重播能力，
+     * 无法真正重置数据时不得假装成功，否则会把「未恢复」误报为「已自愈」。
+     * 这里显式标记 unsupported 并返回 false，触发 SelfHealAbortedException 中断重试。</p>
+     */
     public static boolean reseedData(String scenarioId) {
-        try {
-            Reporter.log("[SELF_HEAL] reseed_data scenario=" + scenarioId, true);
-            // DbHelper 不持有业务种子；种子数据由 @BeforeClass prep 阶段注入。
-            // 此处仅确保连接池可用，具体重播由 Scenario 类的 @BeforeMethod 完成。
-            return true;
-        } catch (Exception e) {
-            Reporter.log("[SELF_HEAL] reseed_data FAILED: " + e.getMessage(), true);
-            return false;
-        }
+        Reporter.log("[SELF_HEAL] reseed_data unsupported (no seed replay in Java backend), "
+                + "aborting self-heal: scenario=" + scenarioId, true);
+        return false;
     }
 
     /** 幂等自愈动作：轮询上游 GET 直到 200 或超时。 */

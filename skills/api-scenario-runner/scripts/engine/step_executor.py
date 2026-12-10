@@ -19,6 +19,7 @@ from .assertion_engine import (
 from .auth_handler import AuthHandler
 from .db_helper import DbHelper, run_db_asserts
 from .extractor import extract_vars
+from .redact import redact_body_text, redact_headers, redact_payload
 from .security_check import _step_safety_check
 from .variable_pool import VariablesPool
 
@@ -26,22 +27,11 @@ log = logging.getLogger("engine.step")
 
 _IDEMPOTENT_METHODS = {"GET", "HEAD", "OPTIONS"}
 _VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-# 敏感请求头：失败明细持久化前脱敏，仅保留值指纹，不落明文凭证
-_SENSITIVE_HEADERS = {"authorization", "cookie", "set-cookie", "x-auth-token",
-                      "x-access-token", "proxy-authorization", "x-api-key"}
 
 
 def _redact_headers(headers: dict | None) -> dict:
-    """脱敏请求头：敏感头仅保留长度指纹，避免失败明细泄露凭证。"""
-    if not headers:
-        return {}
-    out: dict = {}
-    for k, v in headers.items():
-        if str(k).lower() in _SENSITIVE_HEADERS:
-            out[k] = f"***redacted(len={len(str(v))})"
-        else:
-            out[k] = v
-    return out
+    """兼容旧调用：统一委托 redact 模块（敏感头仅保留指纹）。"""
+    return redact_headers(headers)
 
 
 def _collect_var_refs(value: Any) -> list[str]:
@@ -282,9 +272,11 @@ def execute_step(step: dict, base_url: str, vars_pool: VariablesPool,
     }
 
     resolved_path = vars_pool.resolve(path)
-    # 路径模板残留的 {var}（未被 detector 识别为 path_params）同样用变量池兜底替换
+    # 路径模板残留的 {var}：仅当变量池中确有该变量时才替换。
+    # P1-14：不再用默认值 "1" 隐式兜底，未识别的路径参数进入 blocked（需 fixture 显式提供）。
     for _pv in re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", resolved_path):
-        resolved_path = resolved_path.replace("{" + _pv + "}", str(vars_pool.get(_pv, "1")))
+        if vars_pool.has(_pv):
+            resolved_path = resolved_path.replace("{" + _pv + "}", str(vars_pool.get(_pv)))
     request = vars_pool.resolve(step.get("request") or {})
     req_headers = request.get("headers", {})
     req_query = request.get("query", {})
@@ -313,11 +305,32 @@ def execute_step(step: dict, base_url: str, vars_pool: VariablesPool,
     provenance = vars_pool.provenance()
     step_report["consumed_vars"] = {name: provenance.get(name, "") for name in consumed_vars}
     step_report["path"] = resolved_path
+
+    # P1-14：路径参数未解析 → 不发请求，标 blocked（而非把字面量 {id} 打到服务端）
+    missing_path_vars = sorted(set(re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", resolved_path)))
+    if missing_path_vars:
+        step_report["status"] = "blocked"
+        step_report["evidence_state"] = "blocked"
+        step_report["precheck_failed"] = True
+        step_report["missing_vars"] = missing_path_vars
+        step_report["failure_classification"] = {
+            "category": "path_param_unresolved",
+            "evidence": [f"路径参数未解析: {', '.join(missing_path_vars)}",
+                         "未发请求：需 fixture/上游步骤显式提供路径参数，禁止默认值兜底"],
+            "confidence": 0.95,
+        }
+        step_report["assertions"].append({
+            "type": "path_param_precheck", "passed": False,
+            "error": f"未解析路径参数: {', '.join(missing_path_vars)}",
+        })
+        step_report["finished_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+        return step_report
+
     # 失败根因诊断（diagnose.py）需要请求上下文复现失败；在依赖校验前记录脱敏后的
     # 请求头/查询/请求体，使 blocked/error 等未发请求的失败也带上下文，不影响执行逻辑。
     step_report["request_headers"] = _redact_headers(req_headers)
-    step_report["request_query"] = req_query
-    step_report["request_body"] = req_body
+    step_report["request_query"] = redact_payload(req_query)
+    step_report["request_body"] = redact_payload(req_body)
 
     # 依赖链硬校验：变量未解析就不发请求，避免把字面量 "${x}" 打到服务端后误判成业务 bug
     unresolved = vars_pool.collect_unresolved({
@@ -459,7 +472,8 @@ def execute_step(step: dict, base_url: str, vars_pool: VariablesPool,
     step_report["http_response"] = {
         "status_code": resp.status_code,
         "content_type": resp.headers.get("Content-Type", ""),
-        "body_truncated": _safe_truncate(resp.text, 500),
+        # P1-10：响应体落盘前统一脱敏（JSON 递归 / 文本正则），避免 token、手机号等泄露
+        "body_truncated": redact_body_text(resp.text, 500),
     }
 
     produces = step.get("produces_context")

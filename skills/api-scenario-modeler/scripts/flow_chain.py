@@ -61,6 +61,23 @@ def _intf_path(intf: dict) -> str:
     return str(intf.get("full_path") or intf.get("path") or "")
 
 
+def _dedup_by_id(items: list[dict]) -> list[dict]:
+    """按 api id 去重并保持顺序。
+
+    registry 可能因多次扫描产生同一接口的重复条目；这种重复不是业务歧义，
+    不能因此把唯一接口误判为 ambiguous。
+    """
+    seen: set[str] = set()
+    out: list[dict] = []
+    for item in items:
+        key = str(item.get("id") or id(item))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
 def resolve_interface(ref: str, interfaces: list[dict]) -> tuple[dict | None, str]:
     """按 api_id 或 'METHOD /path' 解析接口；返回 (接口, 匹配方式)。"""
     ref = str(ref or "").strip()
@@ -74,17 +91,17 @@ def resolve_interface(ref: str, interfaces: list[dict]) -> tuple[dict | None, st
     if not method:
         return None, "bad_ref"
 
-    exact = [i for i in interfaces
-             if str(i.get("method", "")).upper() == method and _intf_path(i) == path]
+    exact = _dedup_by_id([i for i in interfaces
+                          if str(i.get("method", "")).upper() == method and _intf_path(i) == path])
     if len(exact) == 1:
         return exact[0], "method_path"
     if len(exact) > 1:
         return exact[0], "method_path_ambiguous"
 
     target = _match_norm(path)
-    fuzzy = [i for i in interfaces
-             if str(i.get("method", "")).upper() == method
-             and _match_norm(_intf_path(i)) == target]
+    fuzzy = _dedup_by_id([i for i in interfaces
+                          if str(i.get("method", "")).upper() == method
+                          and _match_norm(_intf_path(i)) == target])
     if len(fuzzy) == 1:
         return fuzzy[0], "normalized"
     if len(fuzzy) > 1:
@@ -177,8 +194,12 @@ def _chain_score(steps: list[dict], has_create: bool) -> float:
     return round(0.35 * coverage + 0.25 * dependency + 0.10 * template + 0.30 - risk_penalty, 4)
 
 
-def build_candidates(registry: dict, top_k: int = 3) -> list[dict]:
-    """按资源生命周期模板生成候选链（create → read → update → delete）。"""
+def build_candidates(registry: dict, top_k: int | None = 3) -> list[dict]:
+    """按资源生命周期模板生成候选链（create → read → update → delete）。
+
+    P1-2: top_k=None 时不截断，返回完整候选集；由调用方先做变更过滤再按来源配额裁剪，
+    避免相关链在过滤前就被全局 top_k 丢掉。
+    """
     interfaces = list(registry.get("interfaces") or [])
     by_entity: dict[str, list[dict]] = {}
     for intf in interfaces:
@@ -230,6 +251,8 @@ def build_candidates(registry: dict, top_k: int = 3) -> list[dict]:
         if key not in dedup or c.get("score", 0) > dedup[key].get("score", 0):
             dedup[key] = c
     candidates = sorted(dedup.values(), key=lambda c: c.get("score", 0), reverse=True)
+    if top_k is None:
+        return candidates
     return candidates[:max(int(top_k or 3), 1)]
 
 
@@ -243,8 +266,8 @@ def _interfaces_for_table(interfaces: list[dict], table: str) -> list[dict]:
     return out
 
 
-def _fk_candidates(interfaces: list[dict], registry: dict, top_k: int) -> list[dict]:
-    """按 FK 依赖构造 parent→child 候选链（draft）。"""
+def _fk_candidates(interfaces: list[dict], registry: dict, top_k: int | None) -> list[dict]:
+    """按 FK 依赖构造 parent→child 候选链（draft）。top_k=None 不截断。"""
     out: list[dict] = []
     for dep in registry.get("cross_table_deps") or []:
         parent, child = str(dep.get("from") or ""), str(dep.get("to") or "")
@@ -277,7 +300,7 @@ def _fk_candidates(interfaces: list[dict], registry: dict, top_k: int) -> list[d
                 f"registry:{a}" for a in api_ids],
             "steps": [{"api": a} for a in api_ids],
         })
-        if len(out) >= max(int(top_k or 3), 1):
+        if top_k is not None and len(out) >= max(int(top_k or 3), 1):
             break
     return out
 

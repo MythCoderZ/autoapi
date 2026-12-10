@@ -20,7 +20,10 @@ import hashlib
 import json
 import logging
 import os
+import re
+import subprocess
 import sys
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
@@ -51,6 +54,7 @@ from engine.assertion_engine import (
 )
 from engine.db_helper import DbHelper, run_db_asserts
 from engine.extractor import (
+    ConditionEvaluationError,
     _expand_steps,
     _safe_eval_condition,
     extract_vars,
@@ -382,14 +386,33 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
             continue
 
         cond = step.get("condition") or step.get("if")
-        if cond and not _safe_eval_condition(str(cond), condition_context):
-            sr = {"name": step.get("name"), "status": "SKIPPED_CONDITION",
-                  "evidence_kind": step.get("evidence_kind", "fact"),
-                  "condition": cond,
-                  "message": "condition 不满足 → 跳过"}
-            execution_report["steps"].append(sr)
-            prev_status[step.get("name")] = sr["status"]
-            continue
+        if cond:
+            try:
+                _cond_ok = _safe_eval_condition(str(cond), condition_context)
+            except ConditionEvaluationError as exc:
+                # P1-11：条件表达式无效/求值异常 → fail closed，阻断该步骤而非默认执行
+                sr = {"name": step.get("name"), "status": "blocked",
+                      "evidence_kind": step.get("evidence_kind", "fact"),
+                      "evidence_state": "blocked",
+                      "condition": cond,
+                      "message": f"condition 无法求值（fail-closed）: {exc}",
+                      "failure_classification": {
+                          "category": "invalid_condition",
+                          "evidence": [f"condition: {cond}", str(exc),
+                                       "未执行：无效条件不应默认放行"],
+                          "confidence": 0.95,
+                      }}
+                execution_report["steps"].append(sr)
+                prev_status[step.get("name")] = sr["status"]
+                continue
+            if not _cond_ok:
+                sr = {"name": step.get("name"), "status": "SKIPPED_CONDITION",
+                      "evidence_kind": step.get("evidence_kind", "fact"),
+                      "condition": cond,
+                      "message": "condition 不满足 → 跳过"}
+                execution_report["steps"].append(sr)
+                prev_status[step.get("name")] = sr["status"]
+                continue
 
         parallel_cfg = step.get("parallel")
         if isinstance(parallel_cfg, dict) and parallel_cfg.get("steps"):
@@ -836,6 +859,33 @@ def _fingerprint_known_issues(tracker) -> str | None:
         return None
 
 
+def _skill_version() -> str | None:
+    """读取本 Skill 的版本号（SKILL.md frontmatter），失败返回 None。"""
+    try:
+        p = Path(__file__).resolve().parents[1] / "SKILL.md"
+        if not p.is_file():
+            return None
+        for line in p.read_text(encoding="utf-8", errors="ignore").splitlines()[:80]:
+            m = re.match(r"^version:\s*[\"']?([^\"'\s]+)", line.strip())
+            if m:
+                return m.group(1)
+    except OSError:
+        pass
+    return None
+
+
+def _git_head() -> str | None:
+    """当前仓库 HEAD SHA（用于区分跨提交的结果对比）；不可用时返回 None。"""
+    try:
+        r = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
+                           text=True, timeout=5)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()[:12]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def _print_summary(report: dict) -> None:
     summary = report["summary"]
     log.info("=" * 60)
@@ -892,6 +942,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="api-scenario-runner engine 模式")
     parser.add_argument("scenario_path", help="单个 scenario yaml 或目录")
     parser.add_argument("--base-url", required=True, help="被测服务 base URL")
+    parser.add_argument("--allow-unsafe-env", action="store_true",
+                        help="P1-11：显式允许 base_url 命中生产环境标识时仍执行（默认拒绝）")
     parser.add_argument("--output", required=True, help="报告输出目录")
     parser.add_argument("--db-type", choices=["mysql", "postgres", "pg"], help="DB 类型 (可选)")
     parser.add_argument("--db-host", default="localhost")
@@ -961,6 +1013,18 @@ def main() -> int:
     parser.add_argument("--no-snapshot", action="store_true",
                         help="pro I 关闭：不保存测试记忆版本快照（默认每次自动存）")
     args = parser.parse_args()
+
+    # P1-11：高危环境硬门禁 —— base_url 命中生产环境标识时默认拒绝执行。
+    # 必须显式 --allow-unsafe-env 才放行，避免误把真实请求打到生产。
+    _env_warnings = _env_safety_check(args.base_url)
+    if _env_warnings and not args.allow_unsafe_env:
+        for w in _env_warnings:
+            log.error("  环境安全门禁: %s", w)
+        log.error("  拒绝执行：命中疑似生产环境（如确需执行请显式 --allow-unsafe-env）")
+        return 3
+    if _env_warnings:
+        for w in _env_warnings:
+            log.warning("  --allow-unsafe-env 放行环境告警: %s", w)
 
     db_config: dict | None = None
     if args.db_config:
@@ -1153,8 +1217,12 @@ def main() -> int:
         for ek, cnt in report.get("evidence_distribution", {}).items():
             audit["evidence_distribution_total"][ek] = audit["evidence_distribution_total"].get(ek, 0) + cnt
 
-        if report.get("final_status") not in ("passed", "passed_with_skips",
-                                              "defect_found", "not_verified"):
+        # P0-2.1 修复: defect_found 和 not_verified 均视为非通过状态，需要设置失败退出码。
+        # defect_found = 负向场景发现被测服务真实缺陷（real_bug）；
+        # not_verified = 真实执行但零有效断言，无法证明接口正确。
+        # passed_with_skips 是降级观察结论，默认不阻断但也不算完全通过。
+        _status = report.get("final_status")
+        if _status not in ("passed", "passed_with_skips"):
             final_exit_code = 1
 
     audit["audit_finished_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
@@ -1254,9 +1322,16 @@ def main() -> int:
         "registry": _sha256_file(args.registry),
         "known_issues": _fingerprint_known_issues(tracker),
         "business_knowledge": _sha256_file(_bk_path),
+        # P1-13：环境/版本纳入指纹，避免跨环境或跨版本对比被误读为质量波动
+        "base_url": args.base_url,
+        "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+        "tool_version": _skill_version(),
+        "git_head": _git_head(),
     }
 
     execution_report = {
+        # P1-13：稳定 run_id 用于趋势聚合去重（固定名 + 时间戳副本是同一轮）
+        "run_id": uuid.uuid4().hex,
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "base_url": args.base_url,
         "config_fingerprint": config_fingerprint,
@@ -1516,11 +1591,17 @@ def main() -> int:
             if target is None:
                 # 未命中 registry 的 step 不参与通过覆盖/失败覆盖记账
                 continue
-            # 执行成败记账：任一 step 失败即视为该接口执行失败
-            if s.get("status") in ("failed", "failed_inference_assertion"):
-                failed_apis.add(target)
-            else:
+            # 执行成败记账：仅 passed/SELF_HEALED 计入通过；
+            # failed/failed_inference_assertion 计入失败；
+            # 其他状态（skipped/error/blocked/not_run/not_verified）不计入通过，
+            # 避免把"未执行/未验证"误算为"已通过"导致 passed coverage 虚高。
+            _st = s.get("status")
+            if _st in ("passed", "SELF_HEALED"):
                 passed_apis.add(target)
+            elif _st in ("failed", "failed_inference_assertion"):
+                failed_apis.add(target)
+            # else: skipped/error/blocked/not_run → 不计入 passed 也不计入 failed，
+            # 保持"三态记账"语义
     # passed 必须 ⊆ covered（隔离/未命中 registry 的接口不计入通过覆盖）
     passed_apis &= covered_apis
     failed_apis &= covered_apis

@@ -23,6 +23,53 @@ log = logging.getLogger("flow_data")
 
 MAX_SAMPLES = 500
 
+# ── P1-10：复用执行器的统一脱敏规则（engine/redact.py），避免复制规则漂移 ──
+_REDACT_MOD = None
+
+
+def _redactor():
+    """惰性导入 api-scenario-runner 的 engine.redact；不可用时返回 None（降级不阻断）。"""
+    global _REDACT_MOD
+    if _REDACT_MOD is not None:
+        return _REDACT_MOD or None
+    try:
+        import sys
+        runner_scripts = Path(__file__).resolve().parents[2] / "api-scenario-runner" / "scripts"
+        if str(runner_scripts) not in sys.path:
+            sys.path.insert(0, str(runner_scripts))
+        from engine import redact as _r  # type: ignore
+        _REDACT_MOD = _r
+    except Exception:  # 缺少依赖时静默降级
+        _REDACT_MOD = False
+    return _REDACT_MOD or None
+
+
+def _redact_value(value: Any) -> Any:
+    r = _redactor()
+    if r is None or value is None:
+        return value
+    if isinstance(value, (dict, list)):
+        return r.redact_payload(value)
+    if isinstance(value, str):
+        return r.redact_text(value)
+    return value
+
+
+def _sanitize_sample(sample: dict) -> dict:
+    """落盘/传递前统一脱敏 request.query/body 与 response。"""
+    if _redactor() is None:
+        return sample
+    req = sample.get("request") if isinstance(sample.get("request"), dict) else {}
+    return {
+        **sample,
+        "request": {
+            **req,
+            "body": _redact_value(req.get("body")),
+            "query": _redact_value(req.get("query") or {}),
+        },
+        "response": _redact_value(sample.get("response")),
+    }
+
 # 只读数据解析预算（与方案 §8.11 第 9 条一致）
 DB_QUERY_BUDGET = 50
 DB_ROW_LIMIT = 20
@@ -62,14 +109,14 @@ def _sample_from_entry(entry: dict) -> dict | None:
     query = {q.get("name"): q.get("value")
              for q in (req.get("queryString") or []) if q.get("name")}
     body = _body_text(req.get("postData"))
-    return {
+    return _sanitize_sample({
         "sample_id": entry.get("startedDateTime") or _api_key(method, path),
         "method": method,
         "path": path,
         "status_code": (resp.get("status") if isinstance(resp, dict) else None),
         "request": {"body": body, "query": query},
-        "response": _body_text(resp.get("content")),
-    }
+        "response": _body_text(resp.get("content")) if isinstance(resp, dict) else None,
+    })
 
 
 def _load_har(path: Path, samples: dict) -> None:
@@ -109,7 +156,7 @@ def _load_json(path: Path, samples: dict) -> None:
         )
         if not method or not path:
             continue
-        samples.setdefault(_api_key(method, path), {
+        samples.setdefault(_api_key(method, path), _sanitize_sample({
             "sample_id": row.get("sample_id") or path,
             "method": method,
             "path": path,
@@ -117,7 +164,7 @@ def _load_json(path: Path, samples: dict) -> None:
             "request": row.get("request") or {"body": row.get("request_body"),
                                               "query": row.get("request_query") or {}},
             "response": row.get("response") or row.get("response_body"),
-        })
+        }))
 
 
 def load_samples(*paths: str | None) -> dict[str, dict]:

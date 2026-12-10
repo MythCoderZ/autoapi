@@ -70,19 +70,39 @@ def _discover(path: str | None, out_dir: Path, filename: str) -> str | None:
     return None
 
 
-def _resolve_chain(chain: dict, interfaces: list[dict], events: _Events) -> list[dict] | None:
+def _resolve_chain(chain: dict, interfaces: list[dict],
+                   events: _Events) -> tuple[list[dict] | None, bool]:
+    """解析链中的接口引用。返回 (接口列表, 是否存在歧义)。
+
+    P1-3: 歧义接口不再“默认取第一个”后静默发布；调用方必须据此阻断发布。
+    """
     resolved: list[dict] = []
+    ambiguous = False
     for step in chain.get("steps") or []:
         ref = step.get("api") if isinstance(step, dict) else step
         intf, how = resolve_interface(ref, interfaces)
         if not intf:
             events.add("chain", f"接口无法解析: {ref}", chain_id=chain.get("id"), match=how)
-            return None
+            return None, False
         if how.endswith("ambiguous"):
-            events.add("chain", f"接口匹配存在歧义，取首个: {ref}",
+            ambiguous = True
+            events.add("chain", f"接口匹配存在歧义（禁止自动发布）: {ref}",
                        chain_id=chain.get("id"), match=how, api_id=intf.get("id"))
         resolved.append(intf)
-    return resolved
+    return resolved, ambiguous
+
+
+def _apply_source_quota(candidates: list[dict], per_source: int) -> list[dict]:
+    """P1-2: 按 order_source 分别保留 top_k，避免单一来源挤占全部候选。"""
+    kept: dict[str, int] = {}
+    out: list[dict] = []
+    for cand in candidates:  # 输入已按 score 降序
+        src = str(cand.get("order_source") or "unknown")
+        if kept.get(src, 0) >= per_source:
+            continue
+        kept[src] = kept.get(src, 0) + 1
+        out.append(cand)
+    return out
 
 
 def _safe_id(value: Any) -> str:
@@ -268,7 +288,7 @@ def run_flow_stage(registry: dict, odg: dict, out_dir: Path, *,
 
     # ── 手工链：顺序来自 flow_chains.yaml，可直接发布（confirmed 或 --flow-publish auto）──
     for chain in chains:
-        step_interfaces = _resolve_chain(chain, interfaces, events)
+        step_interfaces, ambiguous = _resolve_chain(chain, interfaces, events)
         if not step_interfaces:
             plan["warnings"].append(f"链 {chain.get('id')} 存在无法解析的接口，已跳过")
             continue
@@ -285,9 +305,18 @@ def run_flow_stage(registry: dict, odg: dict, out_dir: Path, *,
         draft_path = out_dir / "flow_drafts" / f"{sid}.yaml"
         _write_yaml(draft_path, scenario)
         entry["draft_path"] = str(draft_path)
+        entry["ambiguous"] = ambiguous
 
         confirmed = bool(chain.get("confirmed")) or publish == "auto"
-        if confirmed:
+        if confirmed and ambiguous:
+            # P1-3：歧义接口必须人工选择，禁止自动发布
+            entry["scenario_path"] = ""
+            entry["status"] = "needs_review"
+            entry["review_reason"] = "ambiguous_interface"
+            plan["warnings"].append(
+                f"链 {chain.get('id')} 存在歧义接口匹配，已阻断发布，需人工确认")
+            events.add("block", f"链 {chain.get('id')} 因接口匹配歧义阻断发布", scenario_id=sid)
+        elif confirmed:
             pub_path = out_dir / "scenarios" / "flow" / f"{sid}.yaml"
             _write_yaml(pub_path, scenario)
             entry["status"] = "published"
@@ -321,25 +350,32 @@ def run_flow_stage(registry: dict, odg: dict, out_dir: Path, *,
 
     # ── 候选链：只产 draft，不发布 ──
     if candidates_enabled:
-        candidates = build_candidates(registry, top_k=FLOW_TOP_K)
+        # P1-2: 先构建完整候选集，再做变更过滤，最后按来源配额裁剪；
+        # 避免“先全局 top_k 截断”导致与变更相关的链在过滤前就被丢弃。
+        all_candidates = build_candidates(registry, top_k=None)
+        events.add("candidates_build", f"构建完整候选链 {len(all_candidates)} 条",
+                   count=len(all_candidates))
+        candidates = all_candidates
         # change_driven 聚焦: 只保留与变更接口有交集的候选链；过少则降级回全量
         if change_api_ids:
             filtered = []
-            for cand in candidates:
-                step_intfs = _resolve_chain(cand, interfaces, events)
+            for cand in all_candidates:
+                step_intfs, _amb = _resolve_chain(cand, interfaces, events)
                 if step_intfs and any(i["id"] in change_api_ids for i in step_intfs):
                     filtered.append(cand)
             if len(filtered) >= 2:
-                events.add("focus",
-                           f"候选链过滤: 保留 {len(filtered)}/{len(candidates)} 条（与变更接口有交集）")
                 candidates = filtered
-            else:
-                events.add("focus",
-                           f"候选链过滤后仅 {len(filtered)} 条，降级回全量 {len(candidates)} 条")
+            events.add("focus",
+                       f"候选链过滤: 全量 {len(all_candidates)} 条，命中变更 {len(filtered)} 条，"
+                       f"采用 {len(candidates)} 条")
+        candidates = _apply_source_quota(candidates, FLOW_TOP_K)
+        events.add("candidates_quota",
+                   f"按来源配额裁剪后 {len(candidates)} 条（每来源最多 {FLOW_TOP_K}）",
+                   count=len(candidates))
         written = write_candidates(candidates, out_dir / "flow_candidates")
         events.add("candidates", f"生成 {len(written)} 条候选链", count=len(written))
         for cand in candidates:
-            step_interfaces = _resolve_chain(cand, interfaces, events)
+            step_interfaces, ambiguous = _resolve_chain(cand, interfaces, events)
             if not step_interfaces:
                 continue
             resolution = resolve_values(step_interfaces, registry, samples, data_values, db_config)
@@ -354,7 +390,9 @@ def run_flow_stage(registry: dict, odg: dict, out_dir: Path, *,
             draft_path = out_dir / "flow_drafts" / f"{sid}.yaml"
             _write_yaml(draft_path, scenario)
             entry.update({"draft_path": str(draft_path), "status": "draft",
-                          "scenario_path": ""})
+                          "scenario_path": "", "ambiguous": ambiguous})
+            if ambiguous:
+                plan["warnings"].append(f"候选链 {cand.get('id')} 接口匹配歧义，仅保留草稿")
             plan["chains"].append(entry)
             plan["user_input_required"].extend(entry.get("unresolved") or [])
 
@@ -431,6 +469,9 @@ def run_flow_stage(registry: dict, odg: dict, out_dir: Path, *,
         "chains": len(plan["chains"]),
         "drafts": sum(1 for c in plan["chains"] if c.get("status") == "draft"),
         "published": sum(1 for c in plan["chains"] if c.get("status") == "published"),
+        # P1-3：歧义接口被阻断发布，进入人工评审
+        "needs_review": sum(1 for c in plan["chains"] if c.get("status") == "needs_review"),
+        "ambiguous": sum(1 for c in plan["chains"] if c.get("ambiguous")),
         "variants": sum(1 for c in plan["chains"] if c.get("variant_of")),
         "echo_steps": echo_steps,
         **total,

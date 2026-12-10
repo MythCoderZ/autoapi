@@ -31,6 +31,22 @@ python scripts/modeler.py \
 ## 依赖
 运行时依赖：`PyYAML`。
 
+## 流程资产盘点与确认（flow_assets）
+`flow_chains.yaml` 的「草稿 / 待确认 / 已发布」状态可通过 CLI 盘点，默认只读；
+只有 `confirm` 子命令会写回 `flow_chains.yaml`（行级编辑，保留注释与格式）：
+
+```bash
+# 列出每条链状态与发布率（自动发现同目录/当前目录的 flow_plan.json）
+python scripts/flow_assets.py list --chains flow_chains.yaml \
+    [--plan pipeline_output/modeler/flow_plan.json] [--json]
+
+# 统计摘要（JSON）
+python scripts/flow_assets.py stats --chains flow_chains.yaml
+
+# 人工确认某条链（写入 confirmed: true；--dry-run 只预览）
+python scripts/flow_assets.py confirm order_cancel_flow --chains flow_chains.yaml
+```
+
 ## 输出
 - `scenarios/main/*.yaml`：正向场景（每接口一组）
 - `scenario_summary.json`：生成统计

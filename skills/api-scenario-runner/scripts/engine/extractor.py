@@ -10,6 +10,7 @@ import requests
 
 from .assertion_engine import _safe_truncate
 from .jsonpath_engine import jsonpath_get
+from .redact import redact_scalar
 from .variable_pool import VariablesPool
 
 log = logging.getLogger("engine.extractor")
@@ -115,7 +116,8 @@ def extract_vars(response: requests.Response, extract_list: list[dict] | None,
 
         vars_pool.set(name, value, source=producer or None)
         results.append({"name": name, "source": source, "extracted": True,
-                        "required": required, "value": _safe_truncate(value, 100),
+                        "required": required,
+                        "value": redact_scalar(name, _safe_truncate(value, 100)),
                         "producer": producer})
     return results
 
@@ -133,6 +135,10 @@ _ALLOWED_EXPR_PATTERNS = [
 _ALLOWED_VAR_RE = re.compile(r"^[\w.\[\]]+$")
 
 
+class ConditionEvaluationError(ValueError):
+    """条件表达式无法安全求值。P1-11：调用方应阻断该步骤，而不是默认放行。"""
+
+
 def _safe_eval_condition(expr: str, context: dict) -> bool:
     if not expr or not isinstance(expr, str):
         return True
@@ -141,24 +147,26 @@ def _safe_eval_condition(expr: str, context: dict) -> bool:
         if pat.match(expr.strip()):
             break
     else:
-        return True
+        raise ConditionEvaluationError(f"不支持的条件表达式: {expr}")
 
     try:
         code = compile(expr, "<condition>", "eval")
         for const in code.co_consts:
             if isinstance(const, str) and ("import" in const or "__" in const):
-                return False
+                raise ConditionEvaluationError(f"条件表达式包含非法内容: {expr}")
         for name in code.co_names:
             if not _ALLOWED_VAR_RE.match(name):
-                return False
+                raise ConditionEvaluationError(f"条件表达式包含非法标识符: {name}")
 
         env = {k: v for k, v in context.items()
                if _ALLOWED_VAR_RE.match(k) and not isinstance(v, (dict, list))
                or _ALLOWED_VAR_RE.match(k)}
         result = eval(code, {"__builtins__": {}}, env)
         return bool(result)
-    except Exception:
-        return True
+    except ConditionEvaluationError:
+        raise
+    except Exception as exc:  # 求值异常 → fail closed
+        raise ConditionEvaluationError(f"条件表达式求值失败: {expr} ({exc})") from exc
 
 
 def _expand_steps(steps: list[dict], vars_pool: VariablesPool, _depth: int = 0) -> list[dict]:

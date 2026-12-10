@@ -1,8 +1,6 @@
 version: 1
 # 人工声明的业务顺序（唯一可直接发布的顺序来源）。
-# 生成：python api-scenario-modeler/scripts/modeler.py --registry <enriched_registry.json> \
-#        --odg <odg.json> --output <out> --flow-chains project/flow_chains.yaml \
-#        --flow-db project/flow_db.yaml --flow-publish auto
+# confirmed: true 的链由主流水线自动发布并进入回归；未确认链只产 draft。
 chains:
   - id: order_refund_lifecycle
     name: 下单-支付-申请退款-查询-审核-复查
@@ -30,3 +28,32 @@ chains:
     steps:
       - api: POST /api/coupons/{id}/claim
       - api: GET /api/coupons/mine
+
+  # ── 以下为待人工确认的候选业务链（只产 draft，不进入主回归） ──
+  - id: admin_product_lifecycle
+    name: 后台商品创建-修改-下架删除
+    steps:
+      - api: POST /api/admin/products
+      - api: GET /api/public/products/{id}
+      - api: PUT /api/admin/products/{id}
+      - api: DELETE /api/admin/products/{id}
+
+  - id: user_profile_flow
+    name: 登录-查看个人资料-更新资料
+    steps:
+      - api: POST /api/auth/login
+      - api: GET /api/users/me
+      - api: PUT /api/users/me
+
+  - id: order_cancel_flow
+    name: 下单-取消订单-查询订单
+    steps:
+      - api: POST /api/orders
+      - api: POST /api/orders/{id}/cancel
+      - api: GET /api/orders/{id}
+
+  - id: public_echo_flow
+    name: 公开回声-带路径参数回声（验证参数绑定与脱敏）
+    steps:
+      - api: GET /api/public/echo
+      - api: GET /api/public/echo/{id}

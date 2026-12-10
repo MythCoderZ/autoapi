@@ -2,5 +2,11 @@
 /*
 !/project/
 !/skills/
+!/.github/
 !/README.md
 !/.gitignore
+
+# 运行产物与字节码不纳入版本控制
+*.pyc
+__pycache__/
+project/pipeline_output/

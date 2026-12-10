@@ -243,3 +243,5 @@ public class OrderService {
                 .build();
     }
 }
+
+// P0-1 verification: Service-only change — add price validation hint

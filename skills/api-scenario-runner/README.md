@@ -114,7 +114,9 @@ python scripts/engine_runner.py ./scenarios --base-url http://localhost:8080 \
 
 ### L2 配置内容指纹与趋势漂移
 - `execution_report` 新增 `config_fingerprint`（scenarios 目录 / registry 文件 / known_issues published 集合 / business_knowledge 的 sha256 前 16 位），快照 `config.fingerprints` 同步留档；任一哈希失败降级为 `null`，不影响主报告。
+- 指纹同时记录运行环境：`base_url`、`python_version`、`tool_version`（SKILL.md 版本）、`git_head`；跨环境/跨版本运行不再被误判为质量波动。
 - 趋势聚合报告（`report_aggregator.py`）新增 `config_drift`：相邻两轮指纹不一致即 `detected: true`，并列出变更字段，提示「两轮数据不可直接比较」。
+- 自愈动作 `reseed_data` 在 Java 后端与 Python 一致标记为 `unsupported` 并中断自愈，避免把「未真正重置数据」误报为已自愈。
 
 ## 待人工确认队列（L4）
 ```bash

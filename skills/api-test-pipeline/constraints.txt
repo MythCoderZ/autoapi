@@ -1,0 +1,13 @@
+# api-test-pipeline 运行/测试依赖锁（P1-9）
+# 用途：在 CI 中安装时约束到已验证版本，避免上游新版本引入非预期行为：
+#   python -m pip install -c skills/api-test-pipeline/constraints.txt \
+#       PyYAML jsonschema requests Jinja2 pytest tree-sitter tree-sitter-java
+# 版本与本地回归环境保持一致；升级依赖时请同步更新本文件并重跑 tests。
+
+PyYAML==6.0.3
+jsonschema==4.26.0
+requests==2.34.2
+Jinja2==3.1.6
+pytest==9.2.0
+tree-sitter==0.25.2
+tree-sitter-java==0.23.5

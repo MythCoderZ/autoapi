@@ -474,6 +474,12 @@ def translate_status_assertion(expected) -> str:
 
 
 def translate_jsonpath_assertions(jp_list) -> str:
+    """P0-4 修复: 补全所有 Python engine 支持的 JSONPath 操作符，
+    未支持操作符生成期抛出 ValueError（禁止静默注释降级）。
+
+    Python engine 支持: exists, not_exists, eq, ne, in, gt, ge, lt, le,
+                       contains, regex, type
+    """
     if not jp_list:
         return ""
     lines = []
@@ -483,29 +489,87 @@ def translate_jsonpath_assertions(jp_list) -> str:
         expected = item.get('expected')
         msg = item.get('message', f'jsonpath {path} {op}')
         jp = java_string_literal(path)
+        msg_lit = java_string_literal(msg)
 
         if op == 'exists':
-            lines.append(f'soft.assertNotNull(resp.path({jp}), {java_string_literal(msg)});')
+            lines.append(f'soft.assertNotNull(resp.path({jp}), {msg_lit});')
         elif op == 'not_exists':
-            lines.append(f'soft.assertNull(resp.path({jp}), {java_string_literal(msg)});')
+            lines.append(f'soft.assertNull(resp.path({jp}), {msg_lit});')
         elif op == 'eq':
             exp = _expected_java_expr(expected) if expected is not None else "null"
-            lines.append(f'soft.assertEquals(String.valueOf(resp.path({jp})), {exp}, {java_string_literal(msg)});')
+            lines.append(f'soft.assertEquals(String.valueOf(resp.path({jp})), {exp}, {msg_lit});')
         elif op == 'ne':
             exp = _expected_java_expr(expected) if expected is not None else "null"
-            lines.append(f'soft.assertNotEquals(String.valueOf(resp.path({jp})), {exp}, {java_string_literal(msg)});')
+            lines.append(f'soft.assertNotEquals(String.valueOf(resp.path({jp})), {exp}, {msg_lit});')
         elif op in ('gt', '>'):
-            lines.append(f'soft.assertTrue(((Number) resp.path({jp})).doubleValue() > {float(expected)}, {java_string_literal(msg)});')
+            lines.append(f'soft.assertTrue(((Number) resp.path({jp})).doubleValue() > {float(expected)}, {msg_lit});')
+        elif op == 'ge':
+            lines.append(f'soft.assertTrue(((Number) resp.path({jp})).doubleValue() >= {float(expected)}, {msg_lit});')
         elif op in ('lt', '<'):
-            lines.append(f'soft.assertTrue(((Number) resp.path({jp})).doubleValue() < {float(expected)}, {java_string_literal(msg)});')
+            lines.append(f'soft.assertTrue(((Number) resp.path({jp})).doubleValue() < {float(expected)}, {msg_lit});')
+        elif op == 'le':
+            lines.append(f'soft.assertTrue(((Number) resp.path({jp})).doubleValue() <= {float(expected)}, {msg_lit});')
+        # P0-4: 对齐 Python engine 的 len_* / count_eq（列表长度断言）
+        elif op in ('len_eq', 'count_eq'):
+            lines.append(
+                f'soft.assertEquals(((java.util.List) resp.path({jp})).size(), '
+                f'{int(expected)}, {msg_lit});')
+        elif op == 'len_gt':
+            lines.append(
+                f'soft.assertTrue(((java.util.List) resp.path({jp})).size() > '
+                f'{int(expected)}, {msg_lit});')
+        elif op == 'len_ge':
+            lines.append(
+                f'soft.assertTrue(((java.util.List) resp.path({jp})).size() >= '
+                f'{int(expected)}, {msg_lit});')
+        elif op == 'len_lt':
+            lines.append(
+                f'soft.assertTrue(((java.util.List) resp.path({jp})).size() < '
+                f'{int(expected)}, {msg_lit});')
+        elif op == 'len_le':
+            lines.append(
+                f'soft.assertTrue(((java.util.List) resp.path({jp})).size() <= '
+                f'{int(expected)}, {msg_lit});')
         elif op == 'contains':
             exp = _expected_java_expr(expected)
-            lines.append(f'soft.assertTrue(String.valueOf(resp.path({jp})).contains({exp}), {java_string_literal(msg)});')
-        elif op == 'matches':
+            lines.append(f'soft.assertTrue(String.valueOf(resp.path({jp})).contains({exp}), {msg_lit});')
+        # P0-4: regex 操作符（Python）→ Java 用 String.matches（支持正则），等价于 matches 操作符
+        elif op in ('regex', 'matches'):
             exp = _expected_java_expr(expected)
-            lines.append(f'soft.assertTrue(String.valueOf(resp.path({jp})).matches({exp}), {java_string_literal(msg)});')
+            lines.append(f'soft.assertTrue(String.valueOf(resp.path({jp})).matches({exp}), {msg_lit});')
+        elif op == 'in':
+            # Python: actual in [expected...] → Java: Arrays.asList(exp...).contains(actual)
+            _items = expected if isinstance(expected, list) else []
+            if _items:
+                _exp_items = ", ".join(_expected_java_expr(x) for x in _items)
+                lines.append(
+                    f'soft.assertTrue(java.util.Arrays.asList({_exp_items}).contains(String.valueOf(resp.path({jp}))), {msg_lit});')
+            else:
+                lines.append(f'// "in" operator requires list expected, got empty for {path}')
+        elif op == 'type':
+            # Python type 映射 → Java instanceof / getClass checks
+            type_map = {
+                "string": "instanceof String",
+                "integer": "instanceof Number && ((Number) resp.path({jp})).toString().matches(\"-?\\\\d+\")",
+                "number": "instanceof Number",
+                "boolean": "instanceof Boolean",
+                "array": "instanceof java.util.List || resp.path({jp}) instanceof Object[]",
+                "object": "instanceof java.util.Map",
+                "null": "== null",
+            }
+            _jt = type_map.get(str(expected).lower(), None)
+            if _jt:
+                _jt_fmt = _jt.format(jp=jp)
+                lines.append(f'soft.assertTrue(resp.path({jp}) {_jt_fmt}, {msg_lit});')
+            else:
+                lines.append(f'// unsupported type "{expected}" for jsonpath {path}')
         else:
-            lines.append(f'// unsupported jsonpath operator: {op}')
+            # P0-4: 禁止静默注释降级，生成期抛出异常暴露不支持操作符
+            raise ValueError(
+                f"jsonpath operator '{op}' is not supported by Java codegen "
+                f"(path={path}). Supported: exists, not_exists, eq, ne, in, "
+                f"gt, ge, lt, le, len_eq, len_gt, len_ge, len_lt, len_le, "
+                f"count_eq, contains, regex, type")
     return "\n    ".join(lines)
 
 
@@ -539,18 +603,49 @@ def translate_header_assertions(h_list) -> str:
 
 
 def translate_schema_assertion(schema) -> str:
+    """P0-4 修复: 生成可编译的 RestAssured JsonSchemaValidator 断言。
+
+    - assertions.schema 的常见形态是 inline JSON Schema 对象：直接内联为字面量，
+      避免依赖未拷贝到 classpath 的 schema 文件（Python engine 也是按 inline 校验）；
+    - 仅当显式提供 path/字符串时才走 classpath 资源；
+    - 校验失败通过 soft.fail 记账，不吞掉断言。
+    """
     if not schema:
         return ""
-    ref = schema if isinstance(schema, str) else schema.get('path', '')
-    return f'// schema validation: classpath resource {java_string_literal(ref)} (RestAssured JsonSchemaValidator)'
+    if isinstance(schema, dict):
+        ref = schema.get('path', '')
+        if 'path' in schema and not ref:
+            return ""
+        if ref:
+            matcher = ('io.restassured.module.jsv.JsonSchemaValidator'
+                       f'.matchesJsonSchemaInClasspath({java_string_literal(ref)})')
+        else:
+            schema_literal = java_string_literal(_json.dumps(schema, ensure_ascii=False))
+            matcher = ('io.restassured.module.jsv.JsonSchemaValidator'
+                       f'.matchesJsonSchema({schema_literal})')
+    else:
+        matcher = ('io.restassured.module.jsv.JsonSchemaValidator'
+                   f'.matchesJsonSchemaInClasspath({java_string_literal(str(schema))})')
+    return (
+        f'// schema validation via RestAssured JsonSchemaValidator\n'
+        f'try {{\n'
+        f'    resp.then().body({matcher});\n'
+        f'}} catch (AssertionError __schemaErr) {{\n'
+        f'    soft.fail("Schema validation failed: " + __schemaErr.getMessage());\n'
+        f'}}'
+    )
 
 
 def translate_extract_vars(extract_list) -> str:
+    """P0-4 修复: 原实现 extract 失败仅打 WARN，与 Python engine 的"required extract 失败→步骤失败"语义不一致。
+    现按 extract.required 区分处理: required=True（默认）时 extract 失败触发 soft assertion 失败，
+    required=False 时降级为 WARN（非必需变量）。"""
     if not extract_list:
         return ""
     blocks = []
     for e in extract_list:
         name = java_string_literal(e.get('name', 'var'))
+        required = bool(e.get('required', True))  # 默认 required=True，与 Python engine 一致
         transform = e.get('transform', 'identity')
         convert = ''
         if transform == "toString":
@@ -560,14 +655,28 @@ def translate_extract_vars(extract_list) -> str:
             convert = (f'__v = {java_string_literal(prefix)} + __v + '
                        f'{java_string_literal(suffix)};')
 
+        # P0-4: required extract 失败应触发 assertion 失败（让步骤失败），
+        # 非 required 的保留原降级行为
+        _fail_on_extract = (
+            f'if (__v == null) {{ soft.fail("Required extract failed: {e.get("name", "var")} is null"); }}'
+            if required else
+            f'if (__v == null) {{ System.err.println("[WARN] Optional extract {e.get("name", "var")} is null"); }}'
+        )
+        _catch_body = (
+            f'soft.fail("Required extract failed: {e.get("name", "var")}: " + __ex.getMessage());'
+            if required else
+            f'System.err.println("[WARN] Extract {e.get("name", "var")} failed: " + __ex.getMessage());'
+        )
+
         if e.get('header'):
             header = java_string_literal(e.get('header'))
             blocks.append(
                 f'try {{\n'
                 f'            Object __v = resp.getHeader({header});\n'
+                f'            {_fail_on_extract}\n'
                 f'            {convert}\n'
                 f'            vars.put({name}, __v);\n'
-                f'        }} catch (Exception __ex) {{ System.err.println("[WARN] Extract " + {name} + " failed: " + __ex.getMessage()); }}'
+                f'        }} catch (Exception __ex) {{ {_catch_body} }}'
             )
             continue
 
@@ -575,9 +684,10 @@ def translate_extract_vars(extract_list) -> str:
         blocks.append(
             f'try {{\n'
             f'            Object __v = JsonPath.from(resp.asString()).get({jp});\n'
+            f'            {_fail_on_extract}\n'
             f'            {convert}\n'
             f'            vars.put({name}, __v);\n'
-            f'        }} catch (Exception __ex) {{ System.err.println("[WARN] Extract " + {name} + " failed: " + __ex.getMessage()); }}'
+            f'        }} catch (Exception __ex) {{ {_catch_body} }}'
         )
     return "    " + "\n    ".join(blocks)
 
@@ -729,7 +839,7 @@ def translate_self_heal(step: dict, scenario: dict = None) -> str:
     backoff_factor = float(sh.get('backoff_factor', 2.0))
     retry_codes = sh.get('retry_status_codes') or [408, 409, 429, 500, 502, 503, 504]
     retry_on_assertion = bool(sh.get('retry_on_assertion', False))
-    actions = sh.get('on_failure_actions') or ['refresh_auth', 'reseed_data', 'wait_for_upstream']
+    actions = sh.get('on_failure_actions') or ['refresh_auth', 'wait_for_upstream']
 
     codes_literal = "new LinkedHashSet<>(Arrays.asList(" + ", ".join(str(int(c)) for c in retry_codes) + "))"
     actions_literal = "Arrays.asList(" + ", ".join(java_string_literal(a) for a in actions) + ")"
@@ -791,6 +901,41 @@ def translate_step(step: dict, step_idx: int, priority: str,
     if layout == 'layered':
         call_expr = _build_api_call(step, api_index or {})
         if has_retry:
+            # P0-4 修复: 原实现 break 紧跟请求执行，请求无异常就退出循环，
+            # 与 Python engine 语义不一致。现按 on_error_only/poll_until 区分：
+            #   on_error_only=True: 仅状态码 < 500 或已到最大次数时 break
+            #   on_error_only=False (poll_until): 仅 poll 断言通过或已到最大次数时 break
+            _poll_until_cfg = retry_conf.get('poll_until') if has_retry else None
+            if on_error_only:
+                # on_error_only 模式: 5xx 时继续重试，非 5xx 才 break
+                _after_call_check = (
+                    f'        if (resp.getStatusCode() < 500 || __attempt == {max_attempts}) {{ break; }}\n'
+                    f'        // 5xx: retryable, continue loop\n'
+                )
+            else:
+                # poll_until 模式: 需要看 poll 断言配置
+                if _poll_until_cfg:
+                    _poll_assertion = _poll_until_cfg.get('assertion', {})
+                    _pa_path = java_string_literal(_poll_assertion.get('path', ''))
+                    _pa_op = _poll_assertion.get('operator', 'exists')
+                    _pa_exp = _expected_java_expr(_poll_assertion.get('expected')) if _poll_assertion.get('expected') is not None else 'null'
+                    if _pa_op == 'exists':
+                        _poll_check = f'resp.path({_pa_path}) != null'
+                    elif _pa_op == 'eq':
+                        _poll_check = f'String.valueOf(resp.path({_pa_path})).equals({_pa_exp})'
+                    elif _pa_op in ('gt', '>'):
+                        _poll_check = f'((Number) resp.path({_pa_path})).doubleValue() > {float(_poll_assertion.get("expected", 0))}'
+                    else:
+                        _poll_check = f'resp.path({_pa_path}) != null'
+                    _after_call_check = (
+                        f'        // poll_until: 检查断言，通过则 break\n'
+                        f'        boolean __pollOk = false;\n'
+                        f'        try {{ __pollOk = {_poll_check}; }} catch (Exception __pEx) {{ __pollOk = false; }}\n'
+                        f'        if (__pollOk || __attempt == {max_attempts}) {{ break; }}\n'
+                    )
+                else:
+                    # poll_until 无 assertion 配置: 默认非异常即 break
+                    _after_call_check = f'        if (__attempt == {max_attempts}) {{ break; }}\n'
             request_execute = (
                 f'// retry: {"on_error_only" if on_error_only else "poll_until"}, '
                 f'max {max_attempts} times, {interval_ms}ms interval\n'
@@ -799,7 +944,7 @@ def translate_step(step: dict, step_idx: int, priority: str,
                 f'for (int __attempt = 1; __attempt <= {max_attempts}; __attempt++) {{\n'
                 f'    try {{\n'
                 f'        resp = {call_expr};\n'
-                f'        break;\n'
+                f'{_after_call_check}'
                 f'    }} catch (Exception __ex) {{\n'
                 f'        lastError = __ex;\n'
                 f'        if (__attempt == {max_attempts}) {{\n'
@@ -815,6 +960,23 @@ def translate_step(step: dict, step_idx: int, priority: str,
         else:
             request_execute = f'Response resp = {call_expr};'
     elif has_retry:
+        # flat layout 路径也需同样的修复
+        _poll_until_cfg = retry_conf.get('poll_until') if has_retry else None
+        if on_error_only:
+            _retry_decision = (
+                f'        // on_error_only: 5xx 时继续重试，<500 或耗尽次数时 break\n'
+                f'        if (resp == null || resp.getStatusCode() < 500 || __attempt == {max_attempts}) {{ break; }}'
+            )
+        elif _poll_until_cfg:
+            _pa_path = java_string_literal(_poll_until_cfg.get('assertion', {}).get('path', ''))
+            _retry_decision = (
+                f'        // poll_until: 检查断言通过则 break\n'
+                f'        boolean __pollOk = false;\n'
+                f'        try {{ __pollOk = resp.path({_pa_path}) != null; }} catch (Exception __pEx) {{}}\n'
+                f'        if (__pollOk || resp == null || __attempt == {max_attempts}) {{ break; }}'
+            )
+        else:
+            _retry_decision = f'        if (resp == null || __attempt == {max_attempts}) {{ break; }}'
         header_comment = (
             f'// retry: {"on_error_only" if on_error_only else "poll_until"}, '
             f'max {max_attempts} times, {interval_ms}ms interval'
@@ -826,7 +988,7 @@ def translate_step(step: dict, step_idx: int, priority: str,
         )
         try_block = '    try {\n'
         switch_block = _build_switch(method_str, '        ')
-        break_line = '        break;'
+        break_line = _retry_decision
         catch_block = (
             f'    }} catch (Exception __ex) {{\n'
             f'        lastError = __ex;\n'
@@ -835,18 +997,11 @@ def translate_step(step: dict, step_idx: int, priority: str,
             f'        }}\n'
             f'    }}\n'
         )
-        if on_error_only:
-            sleep_block = (
-                f'    if (__attempt < {max_attempts}) {{\n'
-                f'        try {{ Thread.sleep({interval_ms}); }} catch (InterruptedException __ie) {{ Thread.currentThread().interrupt(); break; }}\n'
-                f'    }}\n'
-            )
-        else:
-            sleep_block = (
-                f'    if (__attempt < {max_attempts}) {{\n'
-                f'        try {{ Thread.sleep({interval_ms}); }} catch (InterruptedException __ie) {{ Thread.currentThread().interrupt(); break; }}\n'
-                f'    }}\n'
-            )
+        sleep_block = (
+            f'    if (__attempt < {max_attempts}) {{\n'
+            f'        try {{ Thread.sleep({interval_ms}); }} catch (InterruptedException __ie) {{ Thread.currentThread().interrupt(); break; }}\n'
+            f'    }}\n'
+        )
         tail = (
             f'}}\n'
             f'if (resp == null && lastError != null) throw new RuntimeException("retry loop failed", lastError);'
@@ -883,7 +1038,9 @@ def translate_step(step: dict, step_idx: int, priority: str,
     status_code = negative_status if negative_status is not None else assertions.get('status_code')
     ctx['status_assertion_java'] = translate_status_assertion(status_code)
     ctx['jsonpath_assertions_java'] = translate_jsonpath_assertions(assertions.get('jsonpath'))
-    ctx['header_assertions_java'] = translate_header_assertions(assertions.get('headers'))
+    # P0-4 修复: schema 和 Python engine 均用 "header"（单数），codegen 此前错误读取 "headers"（复数）
+    ctx['header_assertions_java'] = translate_header_assertions(
+        assertions.get('header') or assertions.get('headers'))
     ctx['schema_assertion_java'] = translate_schema_assertion(assertions.get('schema'))
     ctx['extract_vars_java'] = translate_extract_vars(step.get('extract'))
     ctx['db_asserts_java'] = translate_db_asserts(step.get('db_asserts'))
@@ -1231,6 +1388,7 @@ def main():
     pkg_dir.mkdir(parents=True, exist_ok=True)
     report_dir = Path(args.report_dir) if args.report_dir else output_dir / 'reports'
     report_dir.mkdir(parents=True, exist_ok=True)
+    scenario_failures = 0
     for scenario in scenarios:
         sid = scenario.get('scenario_id', 'scenario')
         cls = to_class_name(sid)
@@ -1243,6 +1401,7 @@ def main():
             print(f"  + {out_file}  ({len(rendered)} chars)")
         except Exception as e:
             print(f"  [FAIL] {sid}: {e}", file=sys.stderr)
+            scenario_failures += 1
             continue
         # 步骤级 plan 报告：与 engine 的 execution_report 对齐 api_id
         try:
@@ -1257,6 +1416,10 @@ def main():
     print(f"\n[DONE] codegen complete.")
     print(f"  cd {output_dir}")
     print(f"  mvn test -Dapi.base.url=http://your-host:8080")
+    if scenario_failures:
+        # 单个场景生成失败不得静默跳过（否则 CI 会误判全部生成成功）
+        print(f"[FAIL] {scenario_failures} 个场景生成失败，退出码置 1", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == '__main__':

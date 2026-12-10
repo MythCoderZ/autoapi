@@ -35,6 +35,14 @@
             <scope>test</scope>
         </dependency>
 
+        <!-- JSON Schema 校验（matchesJsonSchema / matchesJsonSchemaInClasspath） -->
+        <dependency>
+            <groupId>io.rest-assured</groupId>
+            <artifactId>json-schema-validator</artifactId>
+            <version>5.5.0</version>
+            <scope>test</scope>
+        </dependency>
+
         <!-- DataFaker — 生成 uuid / timestamp / random 等变量值 -->
         <dependency>
             <groupId>net.datafaker</groupId>
