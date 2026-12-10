@@ -1,0 +1,9 @@
+﻿version: 1
+# 离线只读数据解析夹具：无需 MySQL 即可复现领券链的 DB 解析路径。
+# 与真实 MySQL 环境对应关系见 project/flow_db.yaml。
+dsn: sqlite:///project/validation/flow.db
+path_param_pk: id
+templates:
+  couponId:
+    sql: "SELECT id FROM coupon WHERE status = 'AVAILABLE' ORDER BY id LIMIT :limit"
+    params: {limit: 20}

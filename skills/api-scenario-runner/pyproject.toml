@@ -1,0 +1,25 @@
+[project]
+name = "api-scenario-runner"
+version = "0.6.0"
+description = "场景 YAML 执行（engine 模式）+ Java TestNG 代码生成（codegen 模式）"
+requires-python = ">=3.10"
+
+# P0-A: 运行时依赖声明。
+# engine 模式发起真实 HTTP 请求（requests）、JSON Schema 断言（jsonschema）、
+# 读写 yaml；codegen 模式仅需 yaml。
+dependencies = [
+    "PyYAML>=6.0",
+    "requests>=2.28",
+    "jsonschema>=4.0",
+]
+
+[project.optional-dependencies]
+# DB 断言（按被测项目实际使用，至少装其一；缺失时 DB 断言自动降级）
+db = [
+    "PyMySQL>=1.0",
+    "psycopg2-binary>=2.9",
+]
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"

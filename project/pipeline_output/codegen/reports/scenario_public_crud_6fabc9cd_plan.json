@@ -1,0 +1,30 @@
+{
+  "scenario_id": "scenario_public_crud_6fabc9cd",
+  "scenario_class": "ScenarioPublicCrud6fabc9cdTest",
+  "scenario_source": "project\\pipeline_output\\modeler\\scenarios\\main\\scenario_public_crud_6fabc9cd.yaml",
+  "generated_at": "2026-11-18T00:12:33",
+  "source": "codegen",
+  "priority": "P0",
+  "steps": [
+    {
+      "phase": "main",
+      "index": 1,
+      "name": "prep_register",
+      "api_id": "POST /api/auth/register",
+      "method": "POST",
+      "path": "/api/auth/register",
+      "test_method": "test_prep_register",
+      "status": "PLANNED"
+    },
+    {
+      "phase": "main",
+      "index": 2,
+      "name": "publiccontroller_get",
+      "api_id": "GET /api/public/ping@PublicController:30",
+      "method": "GET",
+      "path": "/api/public/ping",
+      "test_method": "test_publiccontroller_get",
+      "status": "PLANNED"
+    }
+  ]
+}

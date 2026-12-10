@@ -1,0 +1,88 @@
+%% 服务内业务流程链路图
+%% 按业务域分组，展示跨接口的业务调用顺序
+flowchart TD
+
+classDef domain fill:#e3f2fd,stroke:#1565c0,stroke-width:2px
+classDef cross   fill:#fff9c4,stroke:#f9a825,stroke-width:2px,stroke-dasharray:5 3
+classDef step    fill:#e8f5e9,stroke:#2e7d32,stroke-width:1px
+classDef insert  fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+classDef update  fill:#fff3e0,stroke:#ef6c00,stroke-width:2px
+classDef delete  fill:#f3e5f5,stroke:#7b1fa2,stroke-width:2px
+classDef read    fill:#e1f5fe,stroke:#0277bd,stroke-width:1px
+
+subgraph SG_AdminController_域["AdminController 域"]
+API1["POST /api/admin/products&lt;br/&gt;AdminController"]
+class API1 insert
+API2["GET /api/admin/stats&lt;br/&gt;AdminController"]
+class API2 read
+API1 --> API2
+API3["PUT /api/admin/products/{id}&lt;br/&gt;AdminController"]
+class API3 insert
+API4["DELETE /api/admin/products/{id}&lt;br/&gt;AdminController"]
+class API4 delete
+API3 --> API4
+API1 -.->|字段依赖| API4
+API5["POST /api/admin/refunds/{id}/review&lt;br/&gt;AdminController"]
+class API5 insert
+API6["GET /api/admin/refunds&lt;br/&gt;AdminController"]
+class API6 read
+API5 --> API6
+API7["PUT /api/admin/users/{id}/role&lt;br/&gt;AdminController"]
+class API7 insert
+API7 --> API2
+end
+
+subgraph SG_CouponController_域["CouponController 域"]
+API8["POST /api/coupons/{id}/claim&lt;br/&gt;CouponController"]
+class API8 insert
+API9["GET /api/coupons/mine&lt;br/&gt;CouponController"]
+class API9 read
+API8 --> API9
+end
+
+subgraph SG_OrderController_域["OrderController 域"]
+API10["POST /api/orders&lt;br/&gt;OrderController"]
+class API10 insert
+API11["GET /api/orders/mine&lt;br/&gt;OrderController"]
+class API11 read
+API10 --> API11
+API12["GET /api/orders/{id}&lt;br/&gt;OrderController"]
+class API12 read
+API10 -.->|字段依赖| API12
+end
+
+subgraph SG_AdminController_域___["AdminController 域 × OrderController 域"]
+API13["GET /api/admin/orders&lt;br/&gt;AdminController"]
+class API13 read
+API10 -.->|跨表/跨域| API13
+end
+
+subgraph SG_AddressController_域["AddressController 域"]
+API14["POST /api/addresses&lt;br/&gt;AddressController"]
+class API14 insert
+API15["GET /api/addresses&lt;br/&gt;AddressController"]
+class API15 read
+API14 --> API15
+API16["DELETE /api/addresses/{id}&lt;br/&gt;AddressController"]
+class API16 delete
+API14 -.->|字段依赖| API16
+end
+
+subgraph SG_RefundController_域["RefundController 域"]
+API17["POST /api/refunds&lt;br/&gt;RefundController"]
+class API17 insert
+API18["GET /api/refunds/mine&lt;br/&gt;RefundController"]
+class API18 read
+API17 --> API18
+API19["GET /api/refunds/{id}&lt;br/&gt;RefundController"]
+class API19 read
+API17 -.->|字段依赖| API19
+end
+
+subgraph SG_UserController_域["UserController 域"]
+API20["PUT /api/users/me&lt;br/&gt;UserController"]
+class API20 insert
+API21["GET /api/users/{id}&lt;br/&gt;UserController"]
+class API21 read
+API20 -.->|字段依赖| API21
+end

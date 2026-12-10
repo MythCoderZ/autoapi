@@ -1,0 +1,40 @@
+{
+  "scenario_id": "scenario_mine_crud_da8a0c46",
+  "scenario_class": "ScenarioMineCrudDa8a0c46Test",
+  "scenario_source": "project\\pipeline_output\\modeler\\scenarios\\main\\scenario_mine_crud_da8a0c46.yaml",
+  "generated_at": "2026-11-18T00:12:33",
+  "source": "codegen",
+  "priority": "P0",
+  "steps": [
+    {
+      "phase": "main",
+      "index": 1,
+      "name": "prep_register",
+      "api_id": "POST /api/auth/register",
+      "method": "POST",
+      "path": "/api/auth/register",
+      "test_method": "test_prep_register",
+      "status": "PLANNED"
+    },
+    {
+      "phase": "main",
+      "index": 2,
+      "name": "couponcontroller_get",
+      "api_id": "GET /api/coupons/mine@CouponController:41",
+      "method": "GET",
+      "path": "/api/coupons/mine",
+      "test_method": "test_couponcontroller_get",
+      "status": "PLANNED"
+    },
+    {
+      "phase": "main",
+      "index": 3,
+      "name": "ordercontroller_get",
+      "api_id": "GET /api/orders/mine@OrderController:44",
+      "method": "GET",
+      "path": "/api/orders/mine",
+      "test_method": "test_ordercontroller_get",
+      "status": "PLANNED"
+    }
+  ]
+}

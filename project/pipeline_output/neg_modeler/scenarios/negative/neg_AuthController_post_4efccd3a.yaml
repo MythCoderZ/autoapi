@@ -1,0 +1,348 @@
+scenario_id: neg_AuthController_post_4efccd3a
+scenario_type: negative
+description: 负向场景 — POST /api/auth/logout (8 条 N1~N8 规则)
+priority: P1
+owner: AuthController
+evidence_state: not_run
+tags:
+- negative
+- AuthController
+- post
+roles: []
+variables:
+- name: run_uuid
+  value: ''
+  strategy: uuid
+- name: test_username
+  value: test_${rand8}
+  strategy: literal
+- name: test_password
+  value: Test@1234
+  strategy: literal
+- name: test_email
+  value: test_${run_uuid}@example.com
+  strategy: literal
+- name: test_phone
+  value: '13800138000'
+  strategy: literal
+on_failure: continue
+setup:
+  db_cleanup_before: []
+teardown:
+  db_cleanup_after: []
+steps:
+- name: neg_N3_001_0
+  method: POST
+  path: /api/auth/logout
+  description: '[N3_001] body 字段类型错误'
+  _api_id: POST /api/auth/logout@AuthController:45
+  request:
+    headers:
+      Content-Type: application/json
+    body:
+      id: not_a_number
+  assertions:
+    status_code:
+      operator: in
+      expected:
+      - 200
+      - 400
+      - 401
+      - 403
+      - 404
+      - 405
+      - 413
+      - 415
+      - 422
+      - 500
+    jsonpath:
+    - path: $.code
+      operator: ne
+      expected: 0
+      message: 业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）
+  on_failure: continue
+  evidence_kind: inference
+  risk_level: P1
+  evidence_state: not_run
+  validation_method: 发送非法 JSON/错误类型/缺失 body，断言服务端返回反序列化或媒体类型拒绝（400/415）
+  close_condition: 接口对 N3_001 负向输入返回拒绝（业务码非成功或 4xx/5xx）
+  tags:
+  - negative
+  - N3_001
+  applicability: reproducible
+  is_auth_rule: false
+- name: neg_N3_002_1
+  method: POST
+  path: /api/auth/logout
+  description: '[N3_002] body JSON 格式错误'
+  _api_id: POST /api/auth/logout@AuthController:45
+  request:
+    headers:
+      Content-Type: application/json
+    body: '{invalid json'
+  assertions:
+    status_code:
+      operator: in
+      expected:
+      - 200
+      - 400
+      - 401
+      - 403
+      - 404
+      - 405
+      - 413
+      - 415
+      - 422
+      - 500
+    jsonpath:
+    - path: $.code
+      operator: ne
+      expected: 0
+      message: 业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）
+  on_failure: continue
+  evidence_kind: inference
+  risk_level: P1
+  evidence_state: not_run
+  validation_method: 发送非法 JSON/错误类型/缺失 body，断言服务端返回反序列化或媒体类型拒绝（400/415）
+  close_condition: 接口对 N3_002 负向输入返回拒绝（业务码非成功或 4xx/5xx）
+  tags:
+  - negative
+  - N3_002
+  applicability: reproducible
+  is_auth_rule: false
+- name: neg_N4_001_2
+  method: POST
+  path: /api/auth/logout
+  description: '[N4_001] 重复创建（唯一约束冲突）'
+  _api_id: POST /api/auth/logout@AuthController:45
+  request:
+    headers:
+      Content-Type: application/json
+    body: {}
+  assertions:
+    status_code:
+      operator: in
+      expected:
+      - 200
+      - 400
+      - 401
+      - 403
+      - 404
+      - 405
+      - 413
+      - 415
+      - 422
+      - 500
+    jsonpath:
+    - path: $.code
+      operator: ne
+      expected: 0
+      message: 业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）
+  on_failure: continue
+  evidence_kind: inference
+  risk_level: P1
+  evidence_state: not_run
+  validation_method: 以同一唯一键重复创建，断言服务端返回冲突拒绝（409 或业务码非成功）
+  close_condition: 接口对 N4_001 负向输入返回拒绝（业务码非成功或 4xx/5xx）
+  tags:
+  - negative
+  - N4_001
+  applicability: reproducible
+  is_auth_rule: false
+- name: neg_N3_003_3
+  method: POST
+  path: /api/auth/logout
+  description: '[N3_003] Content-Type 错误'
+  _api_id: POST /api/auth/logout@AuthController:45
+  request:
+    headers:
+      Content-Type: application/json
+    body: null
+  assertions:
+    status_code:
+      operator: in
+      expected:
+      - 200
+      - 400
+      - 401
+      - 403
+      - 404
+      - 405
+      - 413
+      - 415
+      - 422
+      - 500
+    jsonpath:
+    - path: $.code
+      operator: ne
+      expected: 0
+      message: 业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）
+  on_failure: continue
+  evidence_kind: inference
+  risk_level: P1
+  evidence_state: not_run
+  validation_method: 发送非法 JSON/错误类型/缺失 body，断言服务端返回反序列化或媒体类型拒绝（400/415）
+  close_condition: 接口对 N3_003 负向输入返回拒绝（业务码非成功或 4xx/5xx）
+  tags:
+  - negative
+  - N3_003
+  applicability: reproducible
+  is_auth_rule: false
+- name: neg_N7_002_4
+  method: POST
+  path: /api/auth/logout
+  description: '[N7_002] 空 body'
+  _api_id: POST /api/auth/logout@AuthController:45
+  request:
+    headers:
+      Content-Type: application/json
+    body: null
+  assertions:
+    status_code:
+      operator: in
+      expected:
+      - 200
+      - 400
+      - 401
+      - 403
+      - 404
+      - 405
+      - 413
+      - 415
+      - 422
+      - 500
+    jsonpath:
+    - path: $.code
+      operator: ne
+      expected: 0
+      message: 业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）
+  on_failure: continue
+  evidence_kind: inference
+  risk_level: P1
+  evidence_state: not_run
+  validation_method: 发送超限/缺失请求体，断言服务端返回大小限制或体缺失拒绝（413/400）
+  close_condition: 接口对 N7_002 负向输入返回拒绝（业务码非成功或 4xx/5xx）
+  tags:
+  - negative
+  - N7_002
+  applicability: reproducible
+  is_auth_rule: false
+- name: neg_N8_001_5
+  method: PUT
+  path: /api/auth/logout
+  description: '[N8_001] HTTP 方法不支持'
+  _api_id: POST /api/auth/logout@AuthController:45
+  request:
+    headers:
+      Content-Type: application/json
+    body: {}
+  assertions:
+    status_code:
+      operator: in
+      expected:
+      - 200
+      - 400
+      - 401
+      - 403
+      - 404
+      - 405
+      - 413
+      - 415
+      - 422
+      - 500
+    jsonpath:
+    - path: $.code
+      operator: ne
+      expected: 0
+      message: 业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）
+  on_failure: continue
+  evidence_kind: inference
+  risk_level: P1
+  evidence_state: not_run
+  validation_method: 以未注册方法调用，断言服务端返回方法不支持拒绝（405 或业务码非成功）
+  close_condition: 接口对 N8_001 负向输入返回拒绝（业务码非成功或 4xx/5xx）
+  tags:
+  - negative
+  - N8_001
+  applicability: condition_unknown
+  is_auth_rule: false
+- name: neg_N7_EXC_ConstraintViolationException_6
+  method: POST
+  path: /api/auth/logout
+  description: '[N7_EXC_ConstraintViolationException] GlobalExceptionHandler 映射：ConstraintViolationException
+    → HTTP 400'
+  _api_id: POST /api/auth/logout@AuthController:45
+  request:
+    headers:
+      Content-Type: application/json
+    body: {}
+  assertions:
+    status_code:
+      operator: in
+      expected:
+      - 200
+      - 400
+      - 401
+      - 403
+      - 404
+      - 405
+      - 413
+      - 415
+      - 422
+      - 500
+    jsonpath:
+    - path: $.code
+      operator: ne
+      expected: 0
+      message: 业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）
+  on_failure: continue
+  evidence_kind: inference
+  risk_level: P1
+  evidence_state: not_run
+  validation_method: 发送超限/缺失请求体，断言服务端返回大小限制或体缺失拒绝（413/400）
+  close_condition: 接口对 N7_EXC_ConstraintViolationException 负向输入返回拒绝（业务码非成功或 4xx/5xx）
+  tags:
+  - negative
+  - N7_EXC_ConstraintViolationException
+  applicability: reproducible
+  is_auth_rule: false
+- name: neg_N7_EXC_HttpMessageNotReadableException_7
+  method: POST
+  path: /api/auth/logout
+  description: '[N7_EXC_HttpMessageNotReadableException] GlobalExceptionHandler 映射：HttpMessageNotReadableException
+    → HTTP 200'
+  _api_id: POST /api/auth/logout@AuthController:45
+  request:
+    headers:
+      Content-Type: application/json
+    body: {}
+  assertions:
+    status_code:
+      operator: in
+      expected:
+      - 200
+      - 400
+      - 401
+      - 403
+      - 404
+      - 405
+      - 413
+      - 415
+      - 422
+      - 500
+    jsonpath:
+    - path: $.code
+      operator: ne
+      expected: 0
+      message: 业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）
+  on_failure: continue
+  evidence_kind: inference
+  risk_level: P1
+  evidence_state: not_run
+  validation_method: 发送超限/缺失请求体，断言服务端返回大小限制或体缺失拒绝（413/400）
+  close_condition: 接口对 N7_EXC_HttpMessageNotReadableException 负向输入返回拒绝（业务码非成功或 4xx/5xx）
+  tags:
+  - negative
+  - N7_EXC_HttpMessageNotReadableException
+  applicability: reproducible
+  is_auth_rule: false

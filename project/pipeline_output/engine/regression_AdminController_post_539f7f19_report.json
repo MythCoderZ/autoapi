@@ -1,0 +1,127 @@
+{
+  "scenario_id": "regression_AdminController_post_539f7f19",
+  "role": "default",
+  "evidence_kind": "execution",
+  "started_at": "2026-11-20T06:12:30.586905+00:00",
+  "base_url": "http://localhost:8080",
+  "priority": "P1",
+  "description": "调用图回归链路 — POST /api/admin/products@AdminController:66 (1 个 caller)",
+  "on_failure": "continue",
+  "evidence_distribution": {
+    "fact": 1,
+    "inference": 1,
+    "plan": 0,
+    "missing": 0
+  },
+  "safety_warnings": [],
+  "steps": [
+    {
+      "name": "regression_caller_0_POST__api_auth_login_AuthController_34",
+      "phase": "steps",
+      "api_id": "POST /api/auth/login@AuthController:34",
+      "method": "POST",
+      "path": "/api/auth/login",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:30.586929+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 21.4
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": 200,
+          "details": "HTTP 200 == 200"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {},
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40002,\\\"msg\\\":\\\"请求体类型/JSON 解析错误\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:30.608440+00:00"
+    },
+    {
+      "name": "regression_target_POST__api_admin_products_AdminController_66",
+      "phase": "steps",
+      "api_id": "POST /api/admin/products@AdminController:66",
+      "method": "POST",
+      "path": "/api/admin/products",
+      "evidence_kind": "fact",
+      "started_at": "2026-11-20T06:12:30.608578+00:00",
+      "security_warnings": [
+        "禁止的方法+路径组合: POST /api/admin/products"
+      ],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 13.7
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": 200,
+          "details": "HTTP 200 == 200"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "rand4": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40301,\\\"msg\\\":\\\"无权限\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:30.815162+00:00"
+    }
+  ],
+  "setup": [],
+  "teardown": {
+    "db_cleanup_after": [],
+    "db_cleanup_results": []
+  },
+  "summary": {
+    "total": 2,
+    "passed": 2,
+    "failed": 0,
+    "skipped_plan": 0,
+    "total_ms": 35.1,
+    "prep_failed": false,
+    "cleanup_failed": false,
+    "skipped_dependency": 0,
+    "self_healed": 0
+  },
+  "final_status": "passed",
+  "prep": {
+    "strategy": "",
+    "steps": []
+  },
+  "cleanup": {
+    "strategy": "",
+    "steps": []
+  },
+  "finished_at": "2026-11-20T06:12:30.815307+00:00"
+}

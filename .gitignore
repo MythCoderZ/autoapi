@@ -1,0 +1,6 @@
+# 版本库仅保留 project/、skills/、README.md；其余一律保留在本地、不入库
+/*
+!/project/
+!/skills/
+!/README.md
+!/.gitignore

@@ -1,0 +1,32 @@
+version: 1
+# 人工声明的业务顺序（唯一可直接发布的顺序来源）。
+# 生成：python api-scenario-modeler/scripts/modeler.py --registry <enriched_registry.json> \
+#        --odg <odg.json> --output <out> --flow-chains project/flow_chains.yaml \
+#        --flow-db project/flow_db.yaml --flow-publish auto
+chains:
+  - id: order_refund_lifecycle
+    name: 下单-支付-申请退款-查询-审核-复查
+    confirmed: true
+    steps:
+      - api: POST /api/orders
+      - api: POST /api/orders/{id}/pay
+      - api: POST /api/refunds
+      - api: GET /api/refunds/{id}
+      - api: POST /api/admin/refunds/{id}/review
+      - api: GET /api/refunds/{id}
+
+  - id: address_crud_lifecycle
+    name: 收货地址创建-查询-修改-删除
+    confirmed: true
+    steps:
+      - api: POST /api/addresses
+      - api: GET /api/addresses
+      - api: PUT /api/addresses/{id}
+      - api: DELETE /api/addresses/{id}
+
+  - id: coupon_claim_flow
+    name: 优惠券领取-我的优惠券复查
+    confirmed: true
+    steps:
+      - api: POST /api/coupons/{id}/claim
+      - api: GET /api/coupons/mine

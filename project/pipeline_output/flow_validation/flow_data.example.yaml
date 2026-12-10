@@ -1,0 +1,11 @@
+version: 1
+values: {}
+user_input_required:
+- key: 0_id
+  step_index: 0
+  api_id: POST /api/coupons/{id}/claim@CouponController:35
+  target_key: path.id
+  type: number
+  question: 请提供 POST /api/coupons/{id}/claim@CouponController:35 的 path.id 有效值（无法从代码/DB/样本推断）
+  example: 10001
+  blocking: true

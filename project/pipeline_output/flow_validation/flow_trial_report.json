@@ -1,0 +1,254 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-10T02:37:09.038303+00:00",
+  "base_url": "http://127.0.0.1:8080",
+  "rounds_max": 3,
+  "scenarios": [
+    {
+      "scenario_id": "scenario_flow_order_refund_lifecycle_b8137ba1",
+      "rounds": [
+        {
+          "round": 1,
+          "summary": {
+            "total": 11,
+            "passed": 11,
+            "failed": 0,
+            "skipped_plan": 0,
+            "total_ms": 285.0,
+            "prep_failed": false,
+            "cleanup_failed": false,
+            "skipped_dependency": 0,
+            "self_heal_attempted": 0,
+            "self_healed": 0,
+            "not_executed_steps": 0,
+            "verified_steps": 11,
+            "not_verified_steps": 0
+          },
+          "failed": [],
+          "dependency_failed": []
+        }
+      ],
+      "repaired": [],
+      "final": {
+        "total": 11,
+        "passed": 11,
+        "failed": 0,
+        "skipped_plan": 0,
+        "total_ms": 285.0,
+        "prep_failed": false,
+        "cleanup_failed": false,
+        "skipped_dependency": 0,
+        "self_heal_attempted": 0,
+        "self_healed": 0,
+        "not_executed_steps": 0,
+        "verified_steps": 11,
+        "not_verified_steps": 0
+      }
+    },
+    {
+      "scenario_id": "scenario_flow_order_refund_lifecycle_b8137ba1_anchor",
+      "rounds": [
+        {
+          "round": 1,
+          "summary": {
+            "total": 11,
+            "passed": 11,
+            "failed": 0,
+            "skipped_plan": 0,
+            "total_ms": 257.5,
+            "prep_failed": false,
+            "cleanup_failed": false,
+            "skipped_dependency": 0,
+            "self_heal_attempted": 0,
+            "self_healed": 0,
+            "not_executed_steps": 0,
+            "verified_steps": 11,
+            "not_verified_steps": 0
+          },
+          "failed": [],
+          "dependency_failed": []
+        }
+      ],
+      "repaired": [],
+      "final": {
+        "total": 11,
+        "passed": 11,
+        "failed": 0,
+        "skipped_plan": 0,
+        "total_ms": 257.5,
+        "prep_failed": false,
+        "cleanup_failed": false,
+        "skipped_dependency": 0,
+        "self_heal_attempted": 0,
+        "self_healed": 0,
+        "not_executed_steps": 0,
+        "verified_steps": 11,
+        "not_verified_steps": 0
+      }
+    },
+    {
+      "scenario_id": "scenario_flow_address_crud_lifecycle_2f2cad88",
+      "rounds": [
+        {
+          "round": 1,
+          "summary": {
+            "total": 5,
+            "passed": 5,
+            "failed": 0,
+            "skipped_plan": 0,
+            "total_ms": 130.8,
+            "prep_failed": false,
+            "cleanup_failed": false,
+            "skipped_dependency": 0,
+            "self_heal_attempted": 0,
+            "self_healed": 0,
+            "not_executed_steps": 0,
+            "verified_steps": 5,
+            "not_verified_steps": 0
+          },
+          "failed": [],
+          "dependency_failed": []
+        }
+      ],
+      "repaired": [],
+      "final": {
+        "total": 5,
+        "passed": 5,
+        "failed": 0,
+        "skipped_plan": 0,
+        "total_ms": 130.8,
+        "prep_failed": false,
+        "cleanup_failed": false,
+        "skipped_dependency": 0,
+        "self_heal_attempted": 0,
+        "self_healed": 0,
+        "not_executed_steps": 0,
+        "verified_steps": 5,
+        "not_verified_steps": 0
+      }
+    },
+    {
+      "scenario_id": "scenario_flow_address_crud_lifecycle_2f2cad88_anchor",
+      "rounds": [
+        {
+          "round": 1,
+          "summary": {
+            "total": 5,
+            "passed": 5,
+            "failed": 0,
+            "skipped_plan": 0,
+            "total_ms": 152.8,
+            "prep_failed": false,
+            "cleanup_failed": false,
+            "skipped_dependency": 0,
+            "self_heal_attempted": 0,
+            "self_healed": 0,
+            "not_executed_steps": 0,
+            "verified_steps": 5,
+            "not_verified_steps": 0
+          },
+          "failed": [],
+          "dependency_failed": []
+        }
+      ],
+      "repaired": [],
+      "final": {
+        "total": 5,
+        "passed": 5,
+        "failed": 0,
+        "skipped_plan": 0,
+        "total_ms": 152.8,
+        "prep_failed": false,
+        "cleanup_failed": false,
+        "skipped_dependency": 0,
+        "self_heal_attempted": 0,
+        "self_healed": 0,
+        "not_executed_steps": 0,
+        "verified_steps": 5,
+        "not_verified_steps": 0
+      }
+    },
+    {
+      "scenario_id": "scenario_flow_coupon_claim_flow_f187734f",
+      "rounds": [
+        {
+          "round": 1,
+          "summary": {
+            "total": 3,
+            "passed": 3,
+            "failed": 0,
+            "skipped_plan": 0,
+            "total_ms": 102.9,
+            "prep_failed": false,
+            "cleanup_failed": false,
+            "skipped_dependency": 0,
+            "self_heal_attempted": 0,
+            "self_healed": 0,
+            "not_executed_steps": 0,
+            "verified_steps": 3,
+            "not_verified_steps": 0
+          },
+          "failed": [],
+          "dependency_failed": []
+        }
+      ],
+      "repaired": [],
+      "final": {
+        "total": 3,
+        "passed": 3,
+        "failed": 0,
+        "skipped_plan": 0,
+        "total_ms": 102.9,
+        "prep_failed": false,
+        "cleanup_failed": false,
+        "skipped_dependency": 0,
+        "self_heal_attempted": 0,
+        "self_healed": 0,
+        "not_executed_steps": 0,
+        "verified_steps": 3,
+        "not_verified_steps": 0
+      }
+    },
+    {
+      "scenario_id": "scenario_flow_candidate_addresses_2f2cad88",
+      "rounds": [
+        {
+          "round": 1,
+          "summary": {
+            "total": 5,
+            "passed": 5,
+            "failed": 0,
+            "skipped_plan": 0,
+            "total_ms": 171.5,
+            "prep_failed": false,
+            "cleanup_failed": false,
+            "skipped_dependency": 0,
+            "self_heal_attempted": 0,
+            "self_healed": 0,
+            "not_executed_steps": 0,
+            "verified_steps": 5,
+            "not_verified_steps": 0
+          },
+          "failed": [],
+          "dependency_failed": []
+        }
+      ],
+      "repaired": [],
+      "final": {
+        "total": 5,
+        "passed": 5,
+        "failed": 0,
+        "skipped_plan": 0,
+        "total_ms": 171.5,
+        "prep_failed": false,
+        "cleanup_failed": false,
+        "skipped_dependency": 0,
+        "self_heal_attempted": 0,
+        "self_healed": 0,
+        "not_executed_steps": 0,
+        "verified_steps": 5,
+        "not_verified_steps": 0
+      }
+    }
+  ]
+}

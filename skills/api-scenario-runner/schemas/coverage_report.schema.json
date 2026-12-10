@@ -1,0 +1,51 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "coverage_report.schema.json",
+  "title": "Coverage Report Schema",
+  "description": "runner 执行完一组场景后的接口覆盖率报告（单维接口覆盖，基准来自 detector 产物 api_registry.json 的 interfaces 总数）",
+  "type": "object",
+  "required": ["generated_at", "total_apis_in_registry", "covered_apis", "coverage_rate", "covered_api_ids"],
+  "properties": {
+    "generated_at":           { "type": "string", "format": "date-time" },
+    "total_apis_in_registry": { "type": "integer", "description": "分母基准：来自 api_registry.json 的 interfaces 总数；无 registry 时为 0" },
+    "covered_apis":           { "type": "integer", "description": "分子：归一化到 registry 命名空间后命中的接口数，保证 ≤ total_apis_in_registry" },
+    "coverage_rate":          { "type": "number", "description": "覆盖率 = covered_apis / max(total_apis_in_registry, 1)；无基准时为 0" },
+    "covered_api_ids": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "已覆盖接口的归一化 id（METHOD /path 前缀，已去 @Controller:line 后缀）"
+    },
+    "excluded_quarantined": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "N2：被隔离（quarantined）而退出覆盖率分子的接口"
+    },
+    "normalization": {
+      "type": "object",
+      "description": "N28：统计口径显式化（分子分母、成功条件作用范围、时窗），防分母隐式变化",
+      "properties": {
+        "covered_definition": { "type": "string" },
+        "id_normalization":   { "type": "string" },
+        "denominator":        { "type": "string" },
+        "quarantined":        { "type": "string" },
+        "window":             { "type": "string" }
+      }
+    },
+    "incremental": {
+      "type": "object",
+      "description": "N28：相对基线的增量覆盖率（--coverage-baseline 提供上一轮 coverage_report.json 时启用）",
+      "properties": {
+        "baseline_provided":        { "type": "boolean" },
+        "baseline_path":            { "type": "string" },
+        "baseline_covered_apis":    { "type": "integer" },
+        "newly_covered_apis":       { "type": "array", "items": { "type": "string" } },
+        "newly_covered_count":      { "type": "integer" },
+        "lost_apis":                { "type": "array", "items": { "type": "string" } },
+        "lost_count":               { "type": "integer" },
+        "incremental_scope_size":   { "type": "integer" },
+        "incremental_coverage_rate": { "type": ["number", "null"] },
+        "scope":                    { "type": "string" }
+      }
+    }
+  }
+}

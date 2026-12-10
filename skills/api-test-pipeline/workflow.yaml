@@ -1,0 +1,324 @@
+{
+  "schema_version": "1.0.0",
+  "id": "api-test-pipeline",
+  "version": "1.0.0",
+  "kind": "sequence",
+  "title": {
+    "zh": "API 自动化测试流水线",
+    "en": "API Automation Test Pipeline"
+  },
+  "summary": {
+    "zh": "双模式 API 测试流水线：full（存量全量接口 → 定向扫描+建模+执行）/ change_driven（变更驱动 → diff 收集上下文 → 定向扫描变更波及接口 → 定向建模 → 执行）。detector→impact-analyzer→(modeler ‖ negative-modeler)→runner 编排。",
+    "en": "Dual-mode API test pipeline: full (all interfaces) / change_driven (diff-aware targeted scan+model+execute). detector→impact→(modeler ‖ negmodel)→runner orchestration."
+  },
+  "inputs": [
+    {
+      "id": "backend_path",
+      "required": true,
+      "description": "Spring Boot 后端项目根目录的绝对路径"
+    },
+    {
+      "id": "frontend_path",
+      "required": false,
+      "description": "可选的前端项目路径（axios/fetch 交叉验证）"
+    },
+    {
+      "id": "output_dir",
+      "required": true,
+      "description": "流水线所有产出的根目录"
+    },
+    {
+      "id": "pipeline_mode",
+      "required": false,
+      "default": "full",
+      "description": "流水线模式: full(存量全量接口自动编排) / change_driven(变更驱动 → diff 收集上下文 → 定向扫描变更波及接口 → 定向建模 → 执行) / functional(功能案例驱动 → 提供 user_stories 描述的业务场景，modeler 从全量知识库中挑选 API 组合成场景)"
+    },
+    {
+      "id": "git_diff_range",
+      "required": false,
+      "description": "change_driven 模式: Git revision range (e.g. 'HEAD~5...HEAD', 'v1.2.0...v1.3.0', 'main...feature/x')，impact-analyzer 内部自动解析"
+    },
+    {
+      "id": "git_repo_path",
+      "required": false,
+      "description": "change_driven 模式: Git 仓库本地路径（默认 = backend_path），用于 collect_change_context.py 执行 git 命令"
+    },
+    {
+      "id": "change_context_path",
+      "required": false,
+      "description": "change_driven 模式: analyze-change-test-scope 产出的 change_context.json 路径（含 changed_symbols/api_references/lightweight_call_graph）。提供则跳过 impact-analyzer 内部的 git diff 解析，直接用结构化上下文"
+    },
+    {
+      "id": "focus_files",
+      "required": false,
+      "description": "change_driven 模式: 定向扫描文件列表（相对 backend_path 的 glob 或绝对路径）。detector 只扫描这些文件中的 Controller/Service/Entity。不提供则全量扫描"
+    },
+    {
+      "id": "focus_apis",
+      "required": false,
+      "description": "change_driven 模式: 定向建模接口列表（接口 id 列表或正则）。modeler/negative-modeler 只建模/注入这些接口。不提供则全量"
+    },
+    {
+      "id": "user_stories",
+      "required": false,
+      "description": "functional 模式专用。功能案例描述文件（YAML/JSON）或内联列表。每个条目定义一个业务场景：{ id, title, steps: [{ action, entity, expectation }], priority }。modeler 据此从全量知识库挑选 API 组合成功能场景 yaml。不传则 functional 模式无法进入建模阶段"
+    },
+    {
+      "id": "runner_mode",
+      "required": false,
+      "default": "engine",
+      "description": "runner 执行模式: engine(快速冒烟 Python requests) / codegen(Java 测试代码生成，需配合 framework 指定后端)"
+    },
+    {
+      "id": "framework",
+      "required": false,
+      "default": "restassured_testng",
+      "description": "codegen 模式专用的 Java 测试框架后端 id。可选值由 api-scenario-runner/codegen/backends/*/backend.yaml 动态发现。替换公司规范只需新建一个 backend 目录"
+    },
+    {
+      "id": "base_url",
+      "required": false,
+      "description": "被测服务基础 URL（runner 需要）"
+    },
+    {
+      "id": "db_config",
+      "required": false,
+      "description": "DB 连接配置（仅当 scenario 有 db_asserts 时需要）"
+    },
+    {
+      "id": "skip_steps",
+      "required": false,
+      "description": "要跳过的 step id 列表，e.g. ['detect','impact']（当已有 api_registry.json / odg.json 时）"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "api_registry",
+      "path": "api_registry.json",
+      "description": "接口+DB+表+鉴权+增强约束 知识库（detector 产出）",
+      "evidence_kind": "fact"
+    },
+    {
+      "id": "odg",
+      "path": "odg.json",
+      "description": "Operation-Dependency Graph（impact-analyzer 产出）",
+      "evidence_kind": "fact"
+    },
+    {
+      "id": "enriched_registry",
+      "path": "enriched_registry.json",
+      "description": "融合了 ODG/调用图/N1~N8 负向规则的增强知识库（impact-analyzer 产出）",
+      "evidence_kind": "fact"
+    },
+    {
+      "id": "diff_report",
+      "path": "diff_report.json",
+      "description": "Breaking Change 检测报告（detect_breaking_changes.py 自动化产出）",
+      "evidence_kind": "fact"
+    },
+    {
+      "id": "main_scenarios",
+      "path": "scenarios/main/*.yaml",
+      "description": "正向主链路场景（含 Pairwise 组合覆盖 + 依赖准备）（modeler 产出）",
+      "evidence_kind": "plan"
+    },
+    {
+      "id": "pairwise_scenarios",
+      "path": "scenarios/pairwise/*.yaml",
+      "description": "单接口多参数 Pairwise 成对组合覆盖场景（modeler 产出）",
+      "evidence_kind": "plan"
+    },
+    {
+      "id": "negative_scenarios",
+      "path": "scenarios/negative/*.yaml",
+      "description": "负向场景（N1~N8 含等价类+边界值+类型系统滥用）（negative-modeler 产出）",
+      "evidence_kind": "plan"
+    },
+    {
+      "id": "regression_scenarios",
+      "path": "scenarios/regression/*.yaml",
+      "description": "调用图传递影响回归链路（negative-modeler 产出）",
+      "evidence_kind": "plan"
+    },
+    {
+      "id": "clarifications",
+      "path": "clarifications.md",
+      "description": "待澄清项清单（modeler 产出）",
+      "evidence_kind": "inference"
+    },
+    {
+      "id": "execution_report",
+      "path": "execution_report.json",
+      "description": "每个角色×每个场景×每次执行报告（含 schema_validator 硬校验结果）（runner 产出）",
+      "evidence_kind": "execution"
+    },
+    {
+      "id": "coverage_report",
+      "path": "coverage_report.json",
+      "description": "接口+DB+Pairwise 组合三维度覆盖率汇总（runner 产出）",
+      "evidence_kind": "execution"
+    },
+    {
+      "id": "change_context",
+      "path": "change_context.json",
+      "description": "变更驱动上下文（changed_symbols + api_references + lightweight_call_graph）。change_driven 模式下必产，full 模式下跳过",
+      "evidence_kind": "fact"
+    }
+  ],
+  "steps": [
+    {
+      "id": "detect",
+      "description": "源码扫描 + 约束增强提取(@Size/@Min/@Max/@Pattern/@Email/@NotNull等) → api_registry.json。change_driven 模式下优先读取 inputs.focus_files 定向扫描 Controller/Service/Entity，不传则全量",
+      "skill_ids": ["api-interface-detector"],
+      "depends_on": [],
+      "on_failure": "stop",
+      "permission": "read_only",
+      "approval_required": false,
+      "skippable": true,
+      "skip_condition": "inputs.skip_steps contains 'detect' OR output_dir/api_registry.json exists and fingerprint unchanged",
+      "focus": {
+        "input": "focus_files",
+        "behavior": "when provided, restrict Controller/Service/Entity scanning to these files only; resolve via glob against backend_path"
+      }
+    },
+    {
+      "id": "impact",
+      "description": "ODG + 调用图 + N1~N8 负向规则 + 增量变更分析 → odg.json + enriched_registry + diff_report + change_context.json。change_driven 模式下: 优先用 inputs.change_context_path（structured），否则用 inputs.git_diff_range（raw git）；自动产出 change_context.json 供下游 focus_apis 推导",
+      "skill_ids": ["api-impact-analyzer"],
+      "depends_on": ["detect"],
+      "on_failure": "stop",
+      "permission": "read_only",
+      "approval_required": false,
+      "skippable": true,
+      "skip_condition": "inputs.skip_steps contains 'impact' OR output_dir/odg.json exists and fingerprint unchanged",
+      "change_driven": {
+        "preferred_input": "change_context_path",
+        "fallback_input": "git_diff_range",
+        "repo_path_input": "git_repo_path",
+        "auto_produce_output": "change_context"
+      }
+    },
+    {
+      "id": "model",
+      "description": "正向主链路 + Pairwise 成对组合(pairwise.py) + 流程依赖自动准备 → scenarios/main/*.yaml + scenarios/pairwise/*.yaml。change_driven 模式下只建模 inputs.focus_apis 指定的接口；不传则从 impact.change_context.api_references 推导。functional 模式下按 inputs.user_stories 的业务场景描述从全量知识库挑选 API 组合成功能场景 yaml，输出到 scenarios/functional/*.yaml",
+      "skill_ids": ["api-scenario-modeler"],
+      "depends_on": ["impact"],
+      "on_failure": "continue_with_gap",
+      "permission": "read_only",
+      "approval_required": false,
+      "skippable": false,
+      "parallel_group": "modeling",
+      "focus": {
+        "input": "focus_apis",
+        "auto_derive": "from impact.change_context.api_references when pipeline_mode=change_driven and focus_apis not explicitly provided",
+        "behavior": "when provided, only generate main/pairwise scenarios for matching interfaces; full ODG topology still used for dependency ordering"
+      }
+    },
+    {
+      "id": "negmodel",
+      "description": "负向场景(N1~N8 含等价类划分+边界值精细化+类型系统滥用) + 回归链路 → scenarios/negative/*.yaml + scenarios/regression/*.yaml。change_driven 模式下只注入 inputs.focus_apis 指定接口的负向场景 + 调用图传递回归链路",
+      "skill_ids": ["api-negative-scenario-modeler"],
+      "depends_on": ["impact"],
+      "on_failure": "continue_with_gap",
+      "permission": "read_only",
+      "approval_required": false,
+      "skippable": true,
+      "skip_condition": "inputs.skip_steps contains 'negmodel'",
+      "parallel_group": "modeling",
+      "focus": {
+        "input": "focus_apis",
+        "auto_derive": "from impact.change_context.api_references when pipeline_mode=change_driven and focus_apis not explicitly provided",
+        "behavior": "when provided, only inject negative scenarios and build regression chains for matching interfaces"
+      }
+    },
+    {
+      "id": "execute",
+      "description": "engine 模式(Python requests + schema_validator.py 硬校验) / codegen 模式(按 inputs.framework 选择可插拔 Java 框架后端，默认 restassured_testng) → execution_report + coverage_report",
+      "skill_ids": ["api-scenario-runner"],
+      "depends_on": ["model", "negmodel"],
+      "on_failure": "continue_with_gap",
+      "permission": "read_only",
+      "approval_required": false,
+      "skippable": true,
+      "skip_condition": "inputs.skip_steps contains 'execute' OR inputs.runner_mode is not set"
+    }
+  ],
+  "failure_policy": {
+    "on_missing_dependency": "stop",
+    "on_blocked": "stop",
+    "on_skippable_failure": "continue_with_gap"
+  },
+  "permission_policy": {
+    "default": "read_only",
+    "approval_required_for": [
+      "execute_command",
+      "write_repo",
+      "external_write",
+      "publish",
+      "delete",
+      "release_approval"
+    ]
+  },
+  "checkpoint_policy": {
+    "host_runtime_required": false,
+    "fingerprint_fields": [
+      "inputs.backend_path",
+      "inputs.frontend_path",
+      "inputs.pipeline_mode",
+      "inputs.git_diff_range",
+      "inputs.change_context_path",
+      "inputs.focus_files",
+      "inputs.focus_apis",
+      "inputs.runner_mode",
+      "inputs.framework"
+    ],
+    "invalidate_on_change": [
+      "inputs.backend_path",
+      "inputs.frontend_path",
+      "inputs.pipeline_mode",
+      "inputs.git_diff_range",
+      "inputs.change_context_path",
+      "inputs.focus_files",
+      "inputs.focus_apis",
+      "inputs.runner_mode",
+      "inputs.framework"
+    ],
+    "automatic_replay": "side_effect_free_only"
+  },
+  "parallel_groups": {
+    "modeling": ["model", "negmodel"]
+  },
+  "handoff": {
+    "required_outputs": [
+      "api_registry",
+      "odg",
+      "enriched_registry",
+      "diff_report",
+      "main_scenarios",
+      "pairwise_scenarios",
+      "negative_scenarios",
+      "regression_scenarios",
+      "clarifications",
+      "execution_report",
+      "coverage_report"
+    ],
+    "required_outputs_by_mode": {
+      "change_driven": [
+        "api_registry",
+        "odg",
+        "enriched_registry",
+        "diff_report",
+        "change_context",
+        "main_scenarios",
+        "pairwise_scenarios",
+        "negative_scenarios",
+        "regression_scenarios",
+        "clarifications",
+        "execution_report",
+        "coverage_report"
+      ]
+    },
+    "note": "R2: change_context 仅 change_driven 模式必需（full 模式不产出 change_context.json，不列为无条件 required_outputs）"
+  },
+  "evidence_contract_version": "1.0.0"
+}

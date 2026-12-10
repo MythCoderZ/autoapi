@@ -1,0 +1,207 @@
+{
+  "scenario_id": "pairwise_AdminController_delete_9155a854",
+  "role": "default",
+  "evidence_kind": "execution",
+  "started_at": "2026-11-20T06:12:21.776312+00:00",
+  "base_url": "http://localhost:8080",
+  "priority": "P1",
+  "description": "单接口成对覆盖 — DELETE /api/admin/products/{id}",
+  "on_failure": "continue",
+  "evidence_distribution": {
+    "fact": 1,
+    "inference": 1,
+    "plan": 0,
+    "missing": 0
+  },
+  "safety_warnings": [],
+  "steps": [
+    {
+      "name": "prep_register",
+      "phase": "steps",
+      "api_id": "POST /api/auth/register",
+      "method": "POST",
+      "path": "/api/auth/register",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:21.776348+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 91.9
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": 200,
+          "details": "HTTP 200 == 200"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "in",
+          "passed": true,
+          "actual": 0,
+          "expected": [
+            0,
+            40001,
+            40002,
+            40003,
+            40005,
+            40006,
+            40007,
+            40008,
+            40009,
+            40101,
+            40301,
+            40401,
+            50000
+          ],
+          "details": "0 in [0, 40001, 40002, 40003, 40005, 40006, 40007, 40008, 40009, 40101, 40301, 40401, 50000]",
+          "message": "$.code 应为成功(0)或已存在等业务拒绝码"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "rand4": "",
+        "test_password": "",
+        "test_username": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":0,\\\"msg\\\":\\\"success\\\",\\\"data\\\":{\\\"token\\\":\\\"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIzNDciLCJ1c2VybmFtZSI6InRlc3RfM2Q0MGQxYTMiLCJyb2xlIjoiVVNFUiIsImlhdCI6MTc5NTE1NTE0MSwiZXhwIjoxNzk1MTYyMzQxfQ.72dvdAWUvX7QrPu_j9Q6UmVVVZkmaSNElwOB6w7-C9c\\\",\\\"userId\\\":347,\\\"username\\\":\\\"test_3d40d1a3\\\",\\\"role\\\":\\\"USER\\\"}}\""
+      },
+      "finished_at": "2026-11-20T06:12:21.868368+00:00"
+    },
+    {
+      "name": "admincontroller_delete",
+      "phase": "steps",
+      "api_id": "DELETE /api/admin/products/{id}@AdminController:77",
+      "method": "DELETE",
+      "path": "/api/admin/products/1",
+      "evidence_kind": "fact",
+      "started_at": "2026-11-20T06:12:21.868526+00:00",
+      "security_warnings": [
+        "高危组合: DELETE 敏感后台资源 /api/admin/products/${id}（请确认测试环境与数据可恢复）"
+      ],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 11.8
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": 200,
+          "details": "HTTP 200 == 200"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "exists",
+          "passed": true,
+          "actual": 40401,
+          "expected": null,
+          "details": "value exists (actual=40401)",
+          "message": "响应应包含 code 字段（检测到 Result 响应格式）"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "in",
+          "passed": true,
+          "actual": 40401,
+          "expected": [
+            0,
+            40001,
+            40002,
+            40003,
+            40005,
+            40006,
+            40007,
+            40008,
+            40009,
+            40101,
+            40301,
+            40401,
+            50000
+          ],
+          "details": "40401 in [0, 40001, 40002, 40003, 40005, 40006, 40007, 40008, 40009, 40101, 40301, 40401, 50000]",
+          "message": "$.code 应为成功(0)或合法业务拒绝码 [40001, 40002, 40003, 40005, 40006, 40007, 40008, 40009, 40101, 40301, 40401, 50000]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.msg",
+          "operator": "exists",
+          "passed": true,
+          "actual": "\"资源不存在\"",
+          "expected": null,
+          "details": "value exists (actual=资源不存在)",
+          "message": "响应应包含 msg 字段"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [
+        {
+          "type": "db",
+          "table": "product",
+          "passed": true,
+          "skipped": true,
+          "details": "DB 未连接, 自动跳过"
+        }
+      ],
+      "consumed_vars": {
+        "id": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40401,\\\"msg\\\":\\\"资源不存在\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:21.979243+00:00"
+    }
+  ],
+  "setup": [],
+  "teardown": {
+    "db_cleanup_after": [],
+    "db_cleanup_results": []
+  },
+  "summary": {
+    "total": 2,
+    "passed": 2,
+    "failed": 0,
+    "skipped_plan": 0,
+    "total_ms": 103.7,
+    "prep_failed": false,
+    "cleanup_failed": false,
+    "skipped_dependency": 0,
+    "self_healed": 0
+  },
+  "final_status": "passed",
+  "prep": {
+    "strategy": "",
+    "steps": []
+  },
+  "cleanup": {
+    "strategy": "",
+    "steps": []
+  },
+  "finished_at": "2026-11-20T06:12:21.979389+00:00"
+}

@@ -1,0 +1,463 @@
+#!/usr/bin/env python3
+"""flow_data — 样本供给与人工数据读取（P0）。
+
+只读：不生成接口、不改写 registry、不回写用户维护的 flow_data.yaml。
+样本仅作参数绑定证据与取值参考；HAR 仍遵守“仅证据”约束。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import sqlite3
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+import yaml
+
+from flow_chain import normalize_path, split_endpoint
+
+log = logging.getLogger("flow_data")
+
+MAX_SAMPLES = 500
+
+# 只读数据解析预算（与方案 §8.11 第 9 条一致）
+DB_QUERY_BUDGET = 50
+DB_ROW_LIMIT = 20
+DB_TIMEOUT_S = 3
+
+_SECRET_HINTS = ("password", "secret", "token", "credential", "privatekey",
+                 "accesskey", "apikey", "signature")
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _api_key(method: str, path: str) -> str:
+    # 真实流量里的数字 id 归一为 {param}，才能与接口路径模板对齐
+    concrete = re.sub(r"/\d+(?=/|$)", "/{param}", str(path or ""))
+    return f"{str(method).upper()} {normalize_path(concrete)}"
+
+
+def _body_text(har_content: dict | None) -> Any:
+    if not isinstance(har_content, dict):
+        return None
+    text = har_content.get("text")
+    if text is None:
+        return None
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return text
+
+
+def _sample_from_entry(entry: dict) -> dict | None:
+    req = entry.get("request") or {}
+    resp = entry.get("response") or {}
+    method = str(req.get("method") or "").upper()
+    url = str(req.get("url") or "")
+    if not method or not url:
+        return None
+    path = urlsplit(url).path or "/"
+    query = {q.get("name"): q.get("value")
+             for q in (req.get("queryString") or []) if q.get("name")}
+    body = _body_text(req.get("postData"))
+    return {
+        "sample_id": entry.get("startedDateTime") or _api_key(method, path),
+        "method": method,
+        "path": path,
+        "status_code": (resp.get("status") if isinstance(resp, dict) else None),
+        "request": {"body": body, "query": query},
+        "response": _body_text(resp.get("content")),
+    }
+
+
+def _load_har(path: Path, samples: dict) -> None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        log.warning("HAR 读取失败 %s: %s", path, exc)
+        return
+    entries = ((data.get("log") or {}).get("entries") or []) if isinstance(data, dict) else []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        sample = _sample_from_entry(entry)
+        if sample:
+            samples.setdefault(_api_key(sample["method"], sample["path"]), sample)
+
+
+def _load_json(path: Path, samples: dict) -> None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        log.warning("样本读取失败 %s: %s", path, exc)
+        return
+    rows: list[dict] = []
+    if isinstance(data, list):
+        rows = [r for r in data if isinstance(r, dict)]
+    elif isinstance(data, dict) and isinstance(data.get("samples"), list):
+        rows = [r for r in data["samples"] if isinstance(r, dict)]
+    elif isinstance(data, dict):
+        for key, val in data.items():
+            if isinstance(val, dict):
+                rows.append({**val, "api": val.get("api") or key})
+    for row in rows:
+        ref = row.get("api") or row.get("api_id")
+        method, path = split_endpoint(ref) if ref else (
+            str(row.get("method") or "").upper(), str(row.get("path") or "")
+        )
+        if not method or not path:
+            continue
+        samples.setdefault(_api_key(method, path), {
+            "sample_id": row.get("sample_id") or path,
+            "method": method,
+            "path": path,
+            "status_code": row.get("status_code"),
+            "request": row.get("request") or {"body": row.get("request_body"),
+                                              "query": row.get("request_query") or {}},
+            "response": row.get("response") or row.get("response_body"),
+        })
+
+
+def load_samples(*paths: str | None) -> dict[str, dict]:
+    """扫描样本目录/文件；不存在或解析失败返回空字典（静默降级）。"""
+    samples: dict[str, dict] = {}
+    seen_files: set[Path] = set()
+    for raw in paths:
+        if not raw:
+            continue
+        p = Path(raw)
+        if p.is_file():
+            files = [p]
+        elif p.is_dir():
+            files = sorted(list(p.glob("*.har")) + list(p.glob("*.json")))
+        else:
+            continue
+        for fp in files[:MAX_SAMPLES]:
+            rp = fp.resolve()
+            if rp in seen_files:
+                continue
+            seen_files.add(rp)
+            if fp.suffix.lower() == ".har":
+                _load_har(fp, samples)
+            elif fp.suffix.lower() == ".json":
+                _load_json(fp, samples)
+    return samples
+
+
+def sample_for(samples: dict[str, dict] | None, method: str, path: str) -> dict | None:
+    if not samples:
+        return None
+    return samples.get(_api_key(method, path))
+
+
+def load_har_sequences(*paths: str | None, limit: int = 10) -> list[dict]:
+    """从 HAR 提取真实调用顺序（P2 候选链顺序证据，draft 使用）。"""
+    sequences: list[dict] = []
+    seen_files: set[Path] = set()
+    for raw in paths:
+        if not raw:
+            continue
+        p = Path(raw)
+        files = [p] if p.is_file() else (sorted(p.glob("*.har")) if p.is_dir() else [])
+        for fp in files:
+            rp = fp.resolve()
+            if rp in seen_files or fp.suffix.lower() != ".har":
+                continue
+            seen_files.add(rp)
+            try:
+                data = json.loads(fp.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            entries = ((data.get("log") or {}).get("entries") or []) if isinstance(data, dict) else []
+            entries = [e for e in entries if isinstance(e, dict)]
+            entries.sort(key=lambda e: str(e.get("startedDateTime") or ""))
+            apis: list[str] = []
+            for entry in entries:
+                s = _sample_from_entry(entry)
+                if not s:
+                    continue
+                key = _api_key(s["method"], s["path"])
+                if not apis or apis[-1] != key:
+                    apis.append(key)
+            if len(apis) >= 2:
+                sequences.append({"source": fp.name, "apis": apis[:12]})
+            if len(sequences) >= limit:
+                return sequences
+    return sequences
+
+
+def load_flow_data(path: str | None) -> dict[str, Any]:
+    """读取用户维护的 flow_data.yaml（只读，不回写）。"""
+    if not path or not Path(path).is_file():
+        return {}
+    try:
+        raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        log.warning("flow_data 读取失败 %s: %s", path, exc)
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    values = raw.get("values")
+    if isinstance(values, dict):
+        return values
+    return {k: v for k, v in raw.items() if k not in ("version", "user_input_required")}
+
+
+# ── 只读数据解析（flow_db.yaml 模板 / 代码枚举 / 样本） ──────────────────────
+# 只执行 SELECT；不写库、不猜表名；超预算即截断并记录。
+
+def _fp(value: Any) -> str:
+    return "fp:" + hashlib.sha1(str(value).encode("utf-8")).hexdigest()[:8]
+
+
+def _field_names(intf: dict, section: str) -> list[str]:
+    names: list[str] = []
+    for f in ((intf.get("request") or {}).get(section) or []):
+        if isinstance(f, dict):
+            names.append(f.get("json_name") or f.get("name") or "")
+        else:
+            names.append(str(f))
+    return [n for n in names if n]
+
+
+def _is_secret(name: str) -> bool:
+    low = str(name or "").lower().replace("_", "")
+    return any(h in low for h in _SECRET_HINTS)
+
+
+def _open_db(dsn: str):
+    """返回 (conn, dialect)；无法连接/驱动缺失返回 (None, reason)。"""
+    dsn = str(dsn or "").strip()
+    if not dsn:
+        return None, "no_dsn"
+    try:
+        if dsn.startswith("sqlite") or dsn.lower().endswith((".db", ".sqlite", ".sqlite3")):
+            path = dsn[len("sqlite:///"):] if dsn.startswith("sqlite:///") else (
+                dsn[len("sqlite://"):] if dsn.startswith("sqlite://") else dsn)
+            if not Path(path).is_file():
+                return None, "db_missing"
+            return sqlite3.connect(f"file:{path}?mode=ro", uri=True,
+                                   timeout=DB_TIMEOUT_S), "sqlite"
+        if dsn.startswith("mysql"):
+            import pymysql  # type: ignore
+            u = urlsplit(dsn)
+            conn = pymysql.connect(
+                host=u.hostname or "127.0.0.1", port=u.port or 3306,
+                user=unquote(u.username or ""), password=unquote(u.password or ""),
+                database=(u.path or "/").lstrip("/"), charset="utf8mb4",
+                connect_timeout=DB_TIMEOUT_S, read_timeout=DB_TIMEOUT_S)
+            return conn, "mysql"
+        if dsn.startswith("postgres"):
+            import psycopg2  # type: ignore
+            conn = psycopg2.connect(dsn, connect_timeout=DB_TIMEOUT_S,
+                                    options=f"-c statement_timeout={DB_TIMEOUT_S * 1000}")
+            return conn, "postgres"
+    except Exception as exc:  # 连接/驱动失败静默降级
+        log.warning("flow_db 连接失败（跳过 DB 解析）: %s", exc)
+        return None, "connect_failed"
+    return None, "unsupported"
+
+
+def _run_select(conn, dialect: str, sql: str) -> list[tuple] | None:
+    """仅允许单条 SELECT；失败返回 None（静默降级）。"""
+    stmt = " ".join(str(sql or "").split())
+    if not re.match(r"^SELECT\b", stmt, re.I) or ";" in stmt:
+        return None
+    try:
+        cur = conn.cursor()
+        cur.execute(stmt)
+        return cur.fetchmany(DB_ROW_LIMIT)
+    except Exception as exc:
+        log.warning("flow_db 查询失败: %s", exc)
+        return None
+
+
+def _first_scalar(rows: list[tuple] | None) -> Any:
+    if not rows:
+        return None
+    first = rows[0]
+    return first[0] if isinstance(first, (tuple, list)) and first else None
+
+
+def _templates(config: dict) -> dict[str, dict]:
+    raw = (config or {}).get("templates") or {}
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for name, tpl in raw.items():
+        if isinstance(tpl, dict) and tpl.get("sql"):
+            out[str(name).replace("_", "").lower()] = tpl
+    return out
+
+
+def resolve_values(step_interfaces: list[dict], registry: dict,
+                   samples: dict[str, dict] | None,
+                   data_values: dict | None,
+                   db_config: dict | None) -> dict:
+    """为流程入参解析具体值：样本 → 代码枚举 → 只读 DB → 未解析。
+
+    输出 data_resolutions[]（含值、来源、证据指纹），供 flow_inference 绑定为 fixed。
+    """
+    db_config = db_config or {}
+    templates = _templates(db_config)
+    data_values = data_values or {}
+    resolutions: dict[str, dict] = {}
+    rows: list[dict] = []
+    stats = {"queries": 0, "resolved": 0, "sample": 0, "code_enum": 0,
+             "db_query": 0, "skipped_secret": 0, "budget_exhausted": False,
+             "db_status": ""}
+    conn, dialect = _open_db(str(db_config.get("dsn") or ""))
+    stats["db_status"] = dialect
+    cache: dict[tuple, Any] = {}
+    pk_name = str(db_config.get("path_param_pk") or "id")
+    budget_hit = False
+
+    def record(idx: int, loc: str, name: str, value: Any, kind: str,
+               expr: str, evidence: list[str]) -> None:
+        if value is None or value == "":
+            return
+        key = f"{idx}:{loc}:{name}"
+        entry = {"step_index": idx, "target_type": loc, "target_path": name,
+                 "target_key": f"{loc}.{name}", "value": value, "source_kind": kind,
+                 "source_expr": expr, "evidence": evidence, "fingerprint": _fp(value)}
+        resolutions[key] = entry
+        rows.append(entry)
+
+    def db_value(sql: str, tag: str) -> tuple[Any, list[str]]:
+        nonlocal budget_hit
+        if conn is None or budget_hit:
+            return None, []
+        cached = cache.get((dialect, sql))
+        if cached is not None:
+            return cached, [f"db:{tag}", f"{tag}:{_fp(cached)}"]
+        if stats["queries"] >= DB_QUERY_BUDGET:
+            budget_hit = True
+            stats["budget_exhausted"] = True
+            return None, []
+        stats["queries"] += 1
+        value = _first_scalar(_run_select(conn, dialect, sql))
+        if value is None:
+            return None, []
+        cache[(dialect, sql)] = value
+        return value, [f"db:{tag}", f"{tag}:{_fp(value)}"]
+
+    def sample_value(intf: dict, section: str, name: str) -> Any:
+        sample = (samples or {}).get(
+            f"{str(intf.get('method', '')).upper()} "
+            f"{normalize_path(intf.get('full_path') or intf.get('path') or '')}")
+        if not sample:
+            return None
+        container = (sample.get("request") or {}).get(section) or {}
+        return container.get(name) if isinstance(container, dict) else None
+
+    def enum_value(intf: dict, section: str, name: str) -> Any:
+        for f in ((intf.get("request") or {}).get(section) or []):
+            if not isinstance(f, dict):
+                continue
+            if name not in (f.get("json_name"), f.get("name")):
+                continue
+            vals = f.get("enum_values")
+            if isinstance(vals, list) and vals:
+                return vals[0]
+        return None
+
+    def template_value(name: str) -> tuple[Any, list[str]]:
+        tpl = templates.get(str(name).replace("_", "").lower())
+        if not tpl:
+            return None, []
+        params = tpl.get("params") or {}
+        sql = str(tpl.get("sql"))
+        # 使用命名参数安全替换（仅拼接 trusted 配置中的字面量参数）
+        for k, v in params.items():
+            if isinstance(v, (int, float)):
+                lit = str(v)
+            elif isinstance(v, str):
+                lit = "'" + v.replace("'", "''") + "'"
+            elif isinstance(v, list):
+                items = []
+                for x in v:
+                    if isinstance(x, (int, float)):
+                        items.append(str(x))
+                    elif isinstance(x, str):
+                        items.append("'" + x.replace("'", "''") + "'")
+                lit = ", ".join(items)
+            else:
+                continue
+            sql = re.sub(r":" + re.escape(str(k)) + r"\b", lambda _m: lit, sql)
+        sql = re.sub(r":limit\b", str(DB_ROW_LIMIT), sql)
+        return db_value(sql, f"template:{name}")
+
+    def path_tables(intf: dict) -> list[str]:
+        """路径主键候选表：READ 表优先，路径实体同名表最优先。"""
+        from flow_chain import business_entity
+        entity = str(business_entity(str(intf.get("full_path") or "")) or "").lower()
+        reads, others = [], []
+        for touch in (intf.get("db") or {}).get("tables_touched") or []:
+            table = str(touch.get("table") or "")
+            if not _IDENT_RE.match(table):
+                continue
+            op = str(touch.get("operation") or "").upper()
+            (reads if op in ("SELECT", "READ") else others).append(table)
+        def score(t: str) -> int:
+            low = t.lower()
+            return 0 if entity and (low == entity or low.rstrip("s") == entity.rstrip("s")
+                                    or entity.rstrip("s") == low.rstrip("s")) else 1
+        return sorted(dict.fromkeys(reads), key=score) + sorted(dict.fromkeys(others), key=score)
+
+    try:
+        for idx, intf in enumerate(step_interfaces):
+            method = str(intf.get("method", "")).upper()
+            # path：优先模板；无上游时由 DB 取一条现存主键
+            for name in _field_names(intf, "path_params"):
+                if _is_secret(name) or f"{idx}_" + str(name) in data_values or name in data_values:
+                    continue
+                value, ev = template_value(name)
+                kind = "db_query"
+                if value is None and str(name).lower().endswith("id"):
+                    for table in path_tables(intf):
+                        value, ev = db_value(
+                            f"SELECT {pk_name} FROM {table} LIMIT {DB_ROW_LIMIT}",
+                            f"{table}.{pk_name}")
+                        if value is not None:
+                            break
+                if value is not None:
+                    record(idx, "path", name, value, kind, "db:select", ev)
+                    stats["db_query"] += 1
+            # query / body：样本 > 代码枚举 > DB 模板
+            for section, loc in (("query_params", "query"), ("body_fields", "body")):
+                if loc == "body" and method not in ("POST", "PUT", "PATCH"):
+                    continue
+                for name in _field_names(intf, section):
+                    if _is_secret(name):
+                        stats["skipped_secret"] += 1
+                        continue
+                    if name in data_values or f"{idx}_{name}" in data_values:
+                        continue
+                    value = sample_value(intf, loc, name)
+                    if value not in (None, "", [], {}):
+                        record(idx, loc, name, value, "sample",
+                               f"sample:{normalize_path(intf.get('full_path') or '')}",
+                               [f"sample:{normalize_path(intf.get('full_path') or '')}"])
+                        stats["sample"] += 1
+                        continue
+                    value = enum_value(intf, section, name)
+                    if value not in (None, ""):
+                        record(idx, loc, name, value, "code_infer", "enum:first",
+                               [f"registry:enum:{intf.get('id')}"])
+                        stats["code_enum"] += 1
+                        continue
+                    value, ev = template_value(name)
+                    if value is not None:
+                        record(idx, loc, name, value, "db_query", "db:template", ev)
+                        stats["db_query"] += 1
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    stats["resolved"] = len(rows)
+    return {"resolutions": resolutions, "data_resolutions": rows, "stats": stats}

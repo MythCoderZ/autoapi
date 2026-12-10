@@ -1,0 +1,327 @@
+scenario_id: neg_AdminController_delete_9155a854
+scenario_type: negative
+description: 负向场景 — DELETE /api/admin/products/{id} (8 条 N1~N8 规则)
+priority: P1
+owner: AdminController
+evidence_state: not_run
+tags:
+- negative
+- AdminController
+- delete
+roles:
+- name: default
+  auth:
+    strategy: auto_login
+    login_method: POST
+    login_path: /api/auth/login
+    login_body:
+      username: ${test_username}
+      password: ${test_password}
+    token_extract:
+      strategy: jsonpath
+      jsonpath: $.data.token
+    credentials:
+      username: ${test_username}
+      password: ${test_password}
+    token_header: Authorization
+    token_prefix: 'Bearer '
+    register_path: /api/auth/register
+variables:
+- name: run_uuid
+  value: ''
+  strategy: uuid
+- name: test_username
+  value: test_${rand8}
+  strategy: literal
+- name: test_password
+  value: Test@1234
+  strategy: literal
+- name: test_email
+  value: test_${run_uuid}@example.com
+  strategy: literal
+- name: test_phone
+  value: '13800138000'
+  strategy: literal
+- name: auto_token
+  value: ''
+  strategy: literal
+- name: id
+  value: '1'
+  strategy: literal
+on_failure: continue
+setup:
+  db_cleanup_before: []
+teardown:
+  db_cleanup_after: []
+steps:
+- name: neg_N1_002_1
+  method: DELETE
+  path: /api/admin/products/-1
+  description: '[N1_002] path 参数非法值'
+  _api_id: DELETE /api/admin/products/{id}@AdminController:77
+  request:
+    headers:
+      Content-Type: application/json
+  assertions:
+    status_code:
+      operator: in
+      expected:
+      - 200
+      - 400
+      - 401
+      - 403
+      - 404
+      - 405
+      - 413
+      - 415
+      - 422
+      - 500
+    jsonpath:
+    - path: $.code
+      operator: ne
+      expected: 0
+      message: 业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）
+  on_failure: continue
+  evidence_kind: inference
+  risk_level: P1
+  evidence_state: not_run
+  validation_method: 发送缺失/非法参数请求，断言服务端返回参数校验拒绝（400 或业务码非成功）
+  close_condition: 接口对 N1_002 负向输入返回拒绝（业务码非成功或 4xx/5xx）
+  tags:
+  - negative
+  - N1_002
+  applicability: reproducible
+  is_auth_rule: false
+  auth_ref: auto_token
+- name: neg_N2_001_2
+  method: DELETE
+  path: /api/admin/products/${id}
+  description: '[N2_001] 未授权访问'
+  _api_id: DELETE /api/admin/products/{id}@AdminController:77
+  request:
+    headers:
+      Content-Type: application/json
+  assertions:
+    status_code:
+      operator: in
+      expected:
+      - 200
+      - 400
+      - 401
+      - 403
+      - 404
+      - 405
+      - 413
+      - 415
+      - 422
+      - 500
+    jsonpath:
+    - path: $.code
+      operator: ne
+      expected: 0
+      message: 业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）
+  on_failure: continue
+  evidence_kind: inference
+  risk_level: P0
+  evidence_state: not_run
+  validation_method: 省略或伪造凭证调用，断言服务端返回鉴权拒绝（401/403 或业务码非成功）
+  close_condition: 接口对 N2_001 负向输入返回拒绝（业务码非成功或 4xx/5xx）
+  tags:
+  - negative
+  - N2_001
+  applicability: reproducible
+  is_auth_rule: true
+- name: neg_N2_002_3
+  method: DELETE
+  path: /api/admin/products/${id}
+  description: '[N2_002] 过期/无效 token'
+  _api_id: DELETE /api/admin/products/{id}@AdminController:77
+  request:
+    headers:
+      Content-Type: application/json
+  assertions:
+    status_code:
+      operator: in
+      expected:
+      - 200
+      - 400
+      - 401
+      - 403
+      - 404
+      - 405
+      - 413
+      - 415
+      - 422
+      - 500
+    jsonpath:
+    - path: $.code
+      operator: ne
+      expected: 0
+      message: 业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）
+  on_failure: continue
+  evidence_kind: inference
+  risk_level: P0
+  evidence_state: not_run
+  validation_method: 省略或伪造凭证调用，断言服务端返回鉴权拒绝（401/403 或业务码非成功）
+  close_condition: 接口对 N2_002 负向输入返回拒绝（业务码非成功或 4xx/5xx）
+  tags:
+  - negative
+  - N2_002
+  applicability: reproducible
+  is_auth_rule: true
+- name: neg_N5_002_4
+  method: DELETE
+  path: /api/admin/products/999999999
+  description: '[N5_002] 删除不存在记录'
+  _api_id: DELETE /api/admin/products/{id}@AdminController:77
+  request:
+    headers:
+      Content-Type: application/json
+  assertions:
+    status_code:
+      operator: in
+      expected:
+      - 200
+      - 400
+      - 401
+      - 403
+      - 404
+      - 405
+      - 413
+      - 415
+      - 422
+      - 500
+    jsonpath:
+    - path: $.code
+      operator: ne
+      expected: 0
+      message: 业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）
+  on_failure: continue
+  evidence_kind: inference
+  risk_level: P0
+  evidence_state: not_run
+  validation_method: 操作必然不存在的记录 id，断言服务端返回资源缺失拒绝（404 或业务码非成功）
+  close_condition: 接口对 N5_002 负向输入返回拒绝（业务码非成功或 4xx/5xx）
+  tags:
+  - negative
+  - N5_002
+  applicability: reproducible
+  is_auth_rule: false
+  auth_ref: auto_token
+- name: neg_N6_001_5
+  method: DELETE
+  path: /api/admin/products/${id}
+  description: '[N6_001] 跨用户数据隔离'
+  _api_id: DELETE /api/admin/products/{id}@AdminController:77
+  request:
+    headers:
+      Content-Type: application/json
+  assertions:
+    status_code:
+      operator: in
+      expected:
+      - 200
+      - 400
+      - 401
+      - 403
+      - 404
+      - 405
+      - 413
+      - 415
+      - 422
+      - 500
+    jsonpath:
+    - path: $.code
+      operator: ne
+      expected: 0
+      message: 业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）
+  on_failure: continue
+  evidence_kind: inference
+  risk_level: P0
+  evidence_state: not_run
+  validation_method: 以另一用户凭证访问他人资源，断言服务端返回越权拒绝（403 或业务码非成功）
+  close_condition: 接口对 N6_001 负向输入返回拒绝（业务码非成功或 4xx/5xx）
+  tags:
+  - negative
+  - N6_001
+  applicability: reproducible
+  is_auth_rule: false
+  auth_ref: auto_token
+- name: neg_N2_003_6
+  method: DELETE
+  path: /api/admin/products/${id}
+  description: '[N2_003] 空 token'
+  _api_id: DELETE /api/admin/products/{id}@AdminController:77
+  request:
+    headers:
+      Content-Type: application/json
+  assertions:
+    status_code:
+      operator: in
+      expected:
+      - 200
+      - 400
+      - 401
+      - 403
+      - 404
+      - 405
+      - 413
+      - 415
+      - 422
+      - 500
+    jsonpath:
+    - path: $.code
+      operator: ne
+      expected: 0
+      message: 业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）
+  on_failure: continue
+  evidence_kind: inference
+  risk_level: P0
+  evidence_state: not_run
+  validation_method: 省略或伪造凭证调用，断言服务端返回鉴权拒绝（401/403 或业务码非成功）
+  close_condition: 接口对 N2_003 负向输入返回拒绝（业务码非成功或 4xx/5xx）
+  tags:
+  - negative
+  - N2_003
+  applicability: reproducible
+  is_auth_rule: true
+- name: neg_N8_001_7
+  method: POST
+  path: /api/admin/products/${id}
+  description: '[N8_001] HTTP 方法不支持'
+  _api_id: DELETE /api/admin/products/{id}@AdminController:77
+  request:
+    headers:
+      Content-Type: application/json
+    body: {}
+  assertions:
+    status_code:
+      operator: in
+      expected:
+      - 200
+      - 400
+      - 401
+      - 403
+      - 404
+      - 405
+      - 413
+      - 415
+      - 422
+      - 500
+    jsonpath:
+    - path: $.code
+      operator: ne
+      expected: 0
+      message: 业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）
+  on_failure: continue
+  evidence_kind: inference
+  risk_level: P1
+  evidence_state: not_run
+  validation_method: 以未注册方法调用，断言服务端返回方法不支持拒绝（405 或业务码非成功）
+  close_condition: 接口对 N8_001 负向输入返回拒绝（业务码非成功或 4xx/5xx）
+  tags:
+  - negative
+  - N8_001
+  applicability: condition_unknown
+  is_auth_rule: false
+  auth_ref: auto_token

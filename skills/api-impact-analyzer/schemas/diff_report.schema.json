@@ -1,0 +1,46 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "diff_report.schema.json",
+  "title": "Drift Diff Report Schema v2",
+  "description": "两次扫描之间的接口/DB/鉴权变化报告。v2 对齐 detect_breaking_changes.py 的实际输出，保留核心必填字段，放开 type enum 限制。",
+  "type": "object",
+  "required": ["generated_at", "prev_version", "summary", "breaking_changes", "added", "removed", "changed"],
+  "properties": {
+    "generated_at": { "type": "string", "format": "date-time" },
+    "prev_version": { "type": "string" },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "added_interfaces":   { "type": "integer" },
+        "removed_interfaces": { "type": "integer" },
+        "changed_interfaces": { "type": "integer" },
+        "breaking_changes":   { "type": "integer" }
+      }
+    },
+    "breaking_changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["type", "severity"],
+        "properties": {
+          "type": { "type": "string" },
+          "api": { "type": "string" },
+          "field": { "type": "string" },
+          "severity": { "type": "string" },
+          "impact": { "type": "string" },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "added":    { "type": "array", "items": { "type": "object" } },
+    "removed":  { "type": "array", "items": { "type": "object" } },
+    "changed":  { "type": "array", "items": { "type": "object" } },
+    "total_changes": { "type": "integer" },
+    "major_changes": { "type": "array", "items": { "type": "object" } },
+    "minor_changes": { "type": "array", "items": { "type": "object" } },
+    "all_changes":   { "type": "array", "items": { "type": "object" } },
+    "git_range":     { "type": "string" },
+    "note":          { "type": "string" }
+  },
+  "additionalProperties": true
+}

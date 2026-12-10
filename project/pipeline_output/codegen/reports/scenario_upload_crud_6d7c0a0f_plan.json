@@ -1,0 +1,30 @@
+{
+  "scenario_id": "scenario_upload_crud_6d7c0a0f",
+  "scenario_class": "ScenarioUploadCrud6d7c0a0fTest",
+  "scenario_source": "project\\pipeline_output\\modeler\\scenarios\\main\\scenario_upload_crud_6d7c0a0f.yaml",
+  "generated_at": "2026-11-18T00:12:33",
+  "source": "codegen",
+  "priority": "P0",
+  "steps": [
+    {
+      "phase": "main",
+      "index": 1,
+      "name": "prep_register",
+      "api_id": "POST /api/auth/register",
+      "method": "POST",
+      "path": "/api/auth/register",
+      "test_method": "test_prep_register",
+      "status": "PLANNED"
+    },
+    {
+      "phase": "main",
+      "index": 2,
+      "name": "filecontroller_post",
+      "api_id": "POST /api/files/upload@FileController:29",
+      "method": "POST",
+      "path": "/api/files/upload",
+      "test_method": "test_filecontroller_post",
+      "status": "PLANNED"
+    }
+  ]
+}

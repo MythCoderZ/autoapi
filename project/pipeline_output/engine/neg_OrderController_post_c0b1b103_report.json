@@ -1,0 +1,849 @@
+{
+  "scenario_id": "neg_OrderController_post_c0b1b103",
+  "role": "default",
+  "evidence_kind": "execution",
+  "started_at": "2026-11-20T06:12:19.130519+00:00",
+  "base_url": "http://localhost:8080",
+  "priority": "P1",
+  "description": "负向场景 — POST /api/orders/{id}/cancel (14 条 N1~N8 规则)",
+  "on_failure": "continue",
+  "evidence_distribution": {
+    "fact": 0,
+    "inference": 13,
+    "plan": 0,
+    "missing": 0
+  },
+  "safety_warnings": [],
+  "steps": [
+    {
+      "name": "neg_N1_002_1",
+      "phase": "steps",
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "method": "POST",
+      "path": "/api/orders/-1/cancel",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:19.130554+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 24.7
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 200 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 40001,
+          "expected": 0,
+          "details": "40001 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {},
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40001,\\\"msg\\\":\\\"id: 订单ID必须为正数\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:19.345696+00:00"
+    },
+    {
+      "name": "neg_N2_001_2",
+      "phase": "steps",
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "method": "POST",
+      "path": "/api/orders/1/cancel",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:19.345833+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 13.8
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 200 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 40101,
+          "expected": 0,
+          "details": "40101 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "id": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40101,\\\"msg\\\":\\\"未认证或 token 无效/过期\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:19.359723+00:00"
+    },
+    {
+      "name": "neg_N2_002_3",
+      "phase": "steps",
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "method": "POST",
+      "path": "/api/orders/1/cancel",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:19.359913+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 14.8
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 200 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 40101,
+          "expected": 0,
+          "details": "40101 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "id": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40101,\\\"msg\\\":\\\"未认证或 token 无效/过期\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:19.374880+00:00"
+    },
+    {
+      "name": "neg_N3_001_4",
+      "phase": "steps",
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "method": "POST",
+      "path": "/api/orders/1/cancel",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:19.375068+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 20.8
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 200 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 40301,
+          "expected": 0,
+          "details": "40301 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "id": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40301,\\\"msg\\\":\\\"无权限\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:19.395956+00:00"
+    },
+    {
+      "name": "neg_N3_002_5",
+      "phase": "steps",
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "method": "POST",
+      "path": "/api/orders/1/cancel",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:19.396097+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 17.3
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 200 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 40301,
+          "expected": 0,
+          "details": "40301 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "id": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40301,\\\"msg\\\":\\\"无权限\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:19.413521+00:00"
+    },
+    {
+      "name": "neg_N4_001_6",
+      "phase": "steps",
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "method": "POST",
+      "path": "/api/orders/1/cancel",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:19.413654+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 32.2
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 200 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 40301,
+          "expected": 0,
+          "details": "40301 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "id": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40301,\\\"msg\\\":\\\"无权限\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:19.446014+00:00"
+    },
+    {
+      "name": "neg_N6_001_7",
+      "phase": "steps",
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "method": "POST",
+      "path": "/api/orders/1/cancel",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:19.446183+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 15.8
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 200 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 40301,
+          "expected": 0,
+          "details": "40301 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "id": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40301,\\\"msg\\\":\\\"无权限\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:19.462103+00:00"
+    },
+    {
+      "name": "neg_N3_003_8",
+      "phase": "steps",
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "method": "POST",
+      "path": "/api/orders/1/cancel",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:19.462238+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 16.9
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 200 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 40301,
+          "expected": 0,
+          "details": "40301 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "id": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40301,\\\"msg\\\":\\\"无权限\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:19.479293+00:00"
+    },
+    {
+      "name": "neg_N7_002_9",
+      "phase": "steps",
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "method": "POST",
+      "path": "/api/orders/1/cancel",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:19.479435+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 15.3
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 200 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 40301,
+          "expected": 0,
+          "details": "40301 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "id": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40301,\\\"msg\\\":\\\"无权限\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:19.494826+00:00"
+    },
+    {
+      "name": "neg_N2_003_10",
+      "phase": "steps",
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "method": "POST",
+      "path": "/api/orders/1/cancel",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:19.494963+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 13.1
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 200 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 40101,
+          "expected": 0,
+          "details": "40101 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "id": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40101,\\\"msg\\\":\\\"未认证或 token 无效/过期\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:19.508137+00:00"
+    },
+    {
+      "name": "neg_N8_001_11",
+      "phase": "steps",
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "method": "PUT",
+      "path": "/api/orders/1/cancel",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:19.508283+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 21.6
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 500,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 500 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 50000,
+          "expected": 0,
+          "details": "50000 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "id": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 500,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":50000,\\\"msg\\\":\\\"未知异常\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:19.530053+00:00"
+    },
+    {
+      "name": "neg_N7_EXC_ConstraintViolationException_12",
+      "phase": "steps",
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "method": "POST",
+      "path": "/api/orders/1/cancel",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:19.530122+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 5.4
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 200 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 40301,
+          "expected": 0,
+          "details": "40301 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "id": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40301,\\\"msg\\\":\\\"无权限\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:19.535624+00:00"
+    },
+    {
+      "name": "neg_N7_EXC_HttpMessageNotReadableException_13",
+      "phase": "steps",
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "method": "POST",
+      "path": "/api/orders/1/cancel",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:19.535755+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 8.4
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 200 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 40301,
+          "expected": 0,
+          "details": "40301 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "id": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40301,\\\"msg\\\":\\\"无权限\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:19.544295+00:00"
+    }
+  ],
+  "setup": [],
+  "teardown": {
+    "db_cleanup_after": [],
+    "db_cleanup_results": []
+  },
+  "summary": {
+    "total": 13,
+    "passed": 13,
+    "failed": 0,
+    "skipped_plan": 0,
+    "total_ms": 220.1,
+    "prep_failed": false,
+    "cleanup_failed": false,
+    "skipped_dependency": 0,
+    "self_healed": 0
+  },
+  "final_status": "passed",
+  "prep": {
+    "strategy": "",
+    "steps": []
+  },
+  "cleanup": {
+    "strategy": "",
+    "steps": []
+  },
+  "finished_at": "2026-11-20T06:12:19.544444+00:00"
+}

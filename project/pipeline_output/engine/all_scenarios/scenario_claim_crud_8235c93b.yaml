@@ -1,0 +1,171 @@
+scenario_id: scenario_claim_crud_8235c93b
+description: claim CRUD 主链路 (1 个接口, 按 ODG 拓扑序)
+priority: P0
+tags:
+- P0
+- main-flow
+- entity
+- claim
+- odg_topology
+roles:
+- name: default
+  auth:
+    strategy: auto_login
+    login_method: POST
+    login_path: /api/auth/login
+    login_body:
+      username: ${test_username}
+      password: ${test_password}
+    token_extract:
+      strategy: jsonpath
+      jsonpath: $.data.token
+    credentials:
+      username: ${test_username}
+      password: ${test_password}
+    token_header: Authorization
+    token_prefix: 'Bearer '
+    register_path: ''
+- name: admin
+  auth:
+    strategy: auto_login
+    login_method: POST
+    login_path: /api/auth/login
+    login_body:
+      username: admin
+      password: admin123
+    token_extract:
+      strategy: jsonpath
+      jsonpath: $.data.token
+    credentials:
+      username: admin
+      password: admin123
+    token_header: Authorization
+    token_prefix: 'Bearer '
+    register_path: ''
+variables:
+- name: run_uuid
+  value: ''
+  strategy: uuid
+- name: test_username
+  value: test_${rand8}
+  strategy: literal
+- name: test_password
+  value: Test@1234
+  strategy: literal
+- name: auto_token
+  value: ''
+  strategy: literal
+- name: id
+  value: '1'
+  strategy: literal
+on_failure: continue
+setup:
+  db_cleanup_before:
+  - DELETE FROM user_coupon WHERE id = ${id}
+  - DELETE FROM coupon WHERE id = ${id}
+teardown:
+  db_cleanup_after:
+  - DELETE FROM user_coupon WHERE id = ${id}
+  - DELETE FROM coupon WHERE id = ${id}
+steps:
+- name: prep_register
+  method: POST
+  path: /api/auth/register
+  description: 前置注册测试账号（POST /api/auth/register）
+  _api_id: POST /api/auth/register
+  request:
+    headers:
+      Content-Type: application/json
+    body:
+      username: ${test_username}
+      password: ${test_password}
+      nickname: nick${rand4}
+      email: test${rand4}@example.com
+      phone: '13800138000'
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: in
+      expected:
+      - 0
+      - 40001
+      - 40002
+      - 40003
+      - 40005
+      - 40006
+      - 40007
+      - 40008
+      - 40009
+      - 40101
+      - 40301
+      - 40401
+      - 50000
+      message: $.code 应为成功(0)或已存在等业务拒绝码
+  on_failure: continue
+  evidence_kind: inference
+  tags:
+  - prep
+  - register
+- name: couponcontroller_post
+  method: POST
+  path: /api/coupons/${id}/claim
+  description: CouponController - POST /api/coupons/{id}/claim
+  _api_id: POST /api/coupons/{id}/claim@CouponController:35
+  evidence_kind: fact
+  request:
+    headers:
+      Content-Type: application/json
+    body:
+      name: 测试名称${rand4}
+      description: 测试描述
+  auth_ref: auto_token
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: in
+      expected:
+      - 0
+      - 40001
+      - 40002
+      - 40003
+      - 40005
+      - 40006
+      - 40007
+      - 40008
+      - 40009
+      - 40101
+      - 40301
+      - 40401
+      - 50000
+      message: $.code 应为成功(0)或合法业务拒绝码 [40001, 40002, 40003, 40005, 40006, 40007, 40008,
+        40009, 40101, 40301, 40401, 50000]
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段
+  db_asserts:
+  - table: user_coupon
+    operator: exists
+    where: null
+    confidence: 0.6
+    description: 验证 user_coupon 表已插入记录
+self_heal:
+  max_retries: 2
+  retry_interval_ms: 500
+  backoff_factor: 2.0
+  retry_status_codes:
+  - 408
+  - 409
+  - 429
+  - 500
+  - 502
+  - 503
+  - 504
+  retry_on_assertion: false
+  on_failure_actions:
+  - refresh_auth
+  - wait_for_upstream

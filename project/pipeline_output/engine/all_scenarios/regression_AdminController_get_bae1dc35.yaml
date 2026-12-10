@@ -1,0 +1,200 @@
+scenario_id: regression_AdminController_get_bae1dc35
+scenario_type: regression
+description: 调用图回归链路 — GET /api/admin/stats@AdminController:91 (7 个 caller)
+priority: P1
+evidence_state: not_run
+tags:
+- regression
+- caller_propagation
+roles:
+- name: default
+  auth:
+    strategy: auto_login
+    login_method: POST
+    login_path: /api/auth/login
+    login_body:
+      username: ${test_username}
+      password: ${test_password}
+    token_extract:
+      strategy: jsonpath
+      jsonpath: $.data.token
+    credentials:
+      username: ${test_username}
+      password: ${test_password}
+    token_header: Authorization
+    token_prefix: 'Bearer '
+    register_path: /api/auth/register
+variables:
+- name: run_uuid
+  value: ''
+  strategy: uuid
+- name: test_username
+  value: test_${rand8}
+  strategy: literal
+- name: test_password
+  value: Test@1234
+  strategy: literal
+- name: test_email
+  value: test_${run_uuid}@example.com
+  strategy: literal
+- name: test_phone
+  value: '13800138000'
+  strategy: literal
+- name: auto_token
+  value: ''
+  strategy: literal
+- name: id
+  value: '1'
+  strategy: literal
+on_failure: continue
+setup:
+  db_cleanup_before: []
+teardown:
+  db_cleanup_after: []
+steps:
+- name: regression_caller_0_POST__api_auth_login_AuthController_34
+  description: 调用者回归验证 — POST /api/auth/login@AuthController:34 (caller) → GET /api/admin/stats@AdminController:91
+    (target), edge_type=auth_required
+  method: POST
+  path: /api/auth/login
+  _api_id: POST /api/auth/login@AuthController:34
+  assertions:
+    status_code: 200
+  on_failure: continue
+  evidence_kind: inference
+  validation_method: 重放调用者 POST /api/auth/login@AuthController:34 请求并断言目标接口 GET /api/admin/stats@AdminController:91
+    不受影响（成功或业务码成功）
+  close_condition: 调用者 POST /api/auth/login@AuthController:34 回归验证通过且目标接口 GET /api/admin/stats@AdminController:91
+    行为与基线一致
+  tags:
+  - regression
+  - caller_propagation
+  - auth_required
+- name: regression_caller_1_PUT__api_admin_users__id__role_AdminController_60
+  description: 调用者回归验证 — PUT /api/admin/users/{id}/role@AdminController:60 (caller)
+    → GET /api/admin/stats@AdminController:91 (target), edge_type=db_write
+  method: PUT
+  path: /api/admin/users/${id}/role
+  _api_id: PUT /api/admin/users/{id}/role@AdminController:60
+  assertions:
+    status_code: 200
+  on_failure: continue
+  evidence_kind: inference
+  validation_method: 重放调用者 PUT /api/admin/users/{id}/role@AdminController:60 请求并断言目标接口
+    GET /api/admin/stats@AdminController:91 不受影响（成功或业务码成功）
+  close_condition: 调用者 PUT /api/admin/users/{id}/role@AdminController:60 回归验证通过且目标接口
+    GET /api/admin/stats@AdminController:91 行为与基线一致
+  tags:
+  - regression
+  - caller_propagation
+  - db_write
+  auth_ref: auto_token
+- name: regression_caller_2_POST__api_auth_register_AuthController_29
+  description: 调用者回归验证 — POST /api/auth/register@AuthController:29 (caller) → GET
+    /api/admin/stats@AdminController:91 (target), edge_type=db_write
+  method: POST
+  path: /api/auth/register
+  _api_id: POST /api/auth/register@AuthController:29
+  assertions:
+    status_code: 200
+  on_failure: continue
+  evidence_kind: inference
+  validation_method: 重放调用者 POST /api/auth/register@AuthController:29 请求并断言目标接口 GET
+    /api/admin/stats@AdminController:91 不受影响（成功或业务码成功）
+  close_condition: 调用者 POST /api/auth/register@AuthController:29 回归验证通过且目标接口 GET /api/admin/stats@AdminController:91
+    行为与基线一致
+  tags:
+  - regression
+  - caller_propagation
+  - db_write
+- name: regression_caller_3_PUT__api_users_me_UserController_36
+  description: 调用者回归验证 — PUT /api/users/me@UserController:36 (caller) → GET /api/admin/stats@AdminController:91
+    (target), edge_type=db_write
+  method: PUT
+  path: /api/users/me
+  _api_id: PUT /api/users/me@UserController:36
+  assertions:
+    status_code: 200
+  on_failure: continue
+  evidence_kind: inference
+  validation_method: 重放调用者 PUT /api/users/me@UserController:36 请求并断言目标接口 GET /api/admin/stats@AdminController:91
+    不受影响（成功或业务码成功）
+  close_condition: 调用者 PUT /api/users/me@UserController:36 回归验证通过且目标接口 GET /api/admin/stats@AdminController:91
+    行为与基线一致
+  tags:
+  - regression
+  - caller_propagation
+  - db_write
+  auth_ref: auto_token
+- name: regression_caller_4_POST__api_admin_products_AdminController_66
+  description: 调用者回归验证 — POST /api/admin/products@AdminController:66 (caller) → GET
+    /api/admin/stats@AdminController:91 (target), edge_type=db_write
+  method: POST
+  path: /api/admin/products
+  _api_id: POST /api/admin/products@AdminController:66
+  assertions:
+    status_code: 200
+  on_failure: continue
+  evidence_kind: inference
+  validation_method: 重放调用者 POST /api/admin/products@AdminController:66 请求并断言目标接口 GET
+    /api/admin/stats@AdminController:91 不受影响（成功或业务码成功）
+  close_condition: 调用者 POST /api/admin/products@AdminController:66 回归验证通过且目标接口 GET
+    /api/admin/stats@AdminController:91 行为与基线一致
+  tags:
+  - regression
+  - caller_propagation
+  - db_write
+  auth_ref: auto_token
+- name: regression_caller_5_PUT__api_admin_products__id__AdminController_71
+  description: 调用者回归验证 — PUT /api/admin/products/{id}@AdminController:71 (caller)
+    → GET /api/admin/stats@AdminController:91 (target), edge_type=db_write
+  method: PUT
+  path: /api/admin/products/${id}
+  _api_id: PUT /api/admin/products/{id}@AdminController:71
+  assertions:
+    status_code: 200
+  on_failure: continue
+  evidence_kind: inference
+  validation_method: 重放调用者 PUT /api/admin/products/{id}@AdminController:71 请求并断言目标接口
+    GET /api/admin/stats@AdminController:91 不受影响（成功或业务码成功）
+  close_condition: 调用者 PUT /api/admin/products/{id}@AdminController:71 回归验证通过且目标接口
+    GET /api/admin/stats@AdminController:91 行为与基线一致
+  tags:
+  - regression
+  - caller_propagation
+  - db_write
+  auth_ref: auto_token
+- name: regression_caller_6_POST__api_orders__id__pay_OrderController_59
+  description: 调用者回归验证 — POST /api/orders/{id}/pay@OrderController:59 (caller) → GET
+    /api/admin/stats@AdminController:91 (target), edge_type=db_write
+  method: POST
+  path: /api/orders/${id}/pay
+  _api_id: POST /api/orders/{id}/pay@OrderController:59
+  assertions:
+    status_code: 200
+  on_failure: continue
+  evidence_kind: inference
+  validation_method: 重放调用者 POST /api/orders/{id}/pay@OrderController:59 请求并断言目标接口
+    GET /api/admin/stats@AdminController:91 不受影响（成功或业务码成功）
+  close_condition: 调用者 POST /api/orders/{id}/pay@OrderController:59 回归验证通过且目标接口 GET
+    /api/admin/stats@AdminController:91 行为与基线一致
+  tags:
+  - regression
+  - caller_propagation
+  - db_write
+  auth_ref: auto_token
+- name: regression_target_GET__api_admin_stats_AdminController_91
+  description: 回归目标接口执行 — GET /api/admin/stats@AdminController:91
+  method: GET
+  path: /api/admin/stats
+  _api_id: GET /api/admin/stats@AdminController:91
+  assertions:
+    status_code: 200
+  on_failure: continue
+  evidence_kind: fact
+  validation_method: 真实执行目标接口 GET /api/admin/stats@AdminController:91 并断言返回与基线一致
+  close_condition: 目标接口 GET /api/admin/stats@AdminController:91 执行通过且响应符合预期
+  tags:
+  - regression
+  - target
+  auth_ref: auto_token

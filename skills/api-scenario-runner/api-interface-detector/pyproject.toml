@@ -1,0 +1,21 @@
+[project]
+name = "api-interface-detector"
+version = "0.5.0"
+description = "Spring Boot / FastAPI 源码 → api_registry.json 接口知识库（源码级静态分析）"
+requires-python = ">=3.10"
+
+# P0-A: 运行时依赖声明（本项目实际 import 的第三方包）
+dependencies = [
+    "PyYAML>=6.0",   # 读取 Spring Boot 配置 / 场景 yaml
+]
+
+[project.optional-dependencies]
+# 可选增强：tree-sitter 快速词法扫描（缺失时降级为正则扫描，不影响主链路）
+tree-sitter = [
+    "tree-sitter>=0.21",
+    "tree-sitter-java>=0.21",
+]
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"

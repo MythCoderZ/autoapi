@@ -1,0 +1,153 @@
+{
+  "scenario_id": "scenario_file_crud_8eb2863e",
+  "role": "default",
+  "evidence_kind": "execution",
+  "started_at": "2026-11-20T06:12:37.103737+00:00",
+  "base_url": "http://localhost:8080",
+  "priority": "P0",
+  "description": "file CRUD 主链路 (1 个接口, 按 ODG 拓扑序)",
+  "on_failure": "continue",
+  "evidence_distribution": {
+    "fact": 1,
+    "inference": 1,
+    "plan": 0,
+    "missing": 0
+  },
+  "safety_warnings": [],
+  "steps": [
+    {
+      "name": "prep_register",
+      "phase": "steps",
+      "api_id": "POST /api/auth/register",
+      "method": "POST",
+      "path": "/api/auth/register",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:37.103767+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 111.1
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": 200,
+          "details": "HTTP 200 == 200"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "in",
+          "passed": true,
+          "actual": 0,
+          "expected": [
+            0,
+            40001,
+            40002,
+            40003,
+            40005,
+            40006,
+            40007,
+            40008,
+            40009,
+            40101,
+            40301,
+            40401,
+            50000
+          ],
+          "details": "0 in [0, 40001, 40002, 40003, 40005, 40006, 40007, 40008, 40009, 40101, 40301, 40401, 50000]",
+          "message": "$.code 应为成功(0)或已存在等业务拒绝码"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "rand4": "",
+        "test_password": "",
+        "test_username": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":0,\\\"msg\\\":\\\"success\\\",\\\"data\\\":{\\\"token\\\":\\\"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MDgiLCJ1c2VybmFtZSI6InRlc3RfNGI3ZWQ4NDEiLCJyb2xlIjoiVVNFUiIsImlhdCI6MTc5NTE1NTE1NywiZXhwIjoxNzk1MTYyMzU3fQ.KndLEIoMFc6YpZ9NQxhj91HoXs4oXMJyjiMsiBnQaVQ\\\",\\\"userId\\\":408,\\\"username\\\":\\\"test_4b7ed841\\\",\\\"role\\\":\\\"USER\\\"}}\""
+      },
+      "finished_at": "2026-11-20T06:12:37.215039+00:00"
+    },
+    {
+      "name": "filecontroller_get",
+      "phase": "steps",
+      "api_id": "GET /api/files/{filename:.+}@FileController:34",
+      "method": "GET",
+      "path": "/api/files/1",
+      "evidence_kind": "fact",
+      "started_at": "2026-11-20T06:12:37.215234+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 36.2
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": 200,
+          "details": "HTTP 200 == 200"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "filename": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40401,\\\"msg\\\":\\\"资源不存在\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:37.338517+00:00"
+    }
+  ],
+  "setup": [],
+  "teardown": {
+    "db_cleanup_after": [],
+    "db_cleanup_results": []
+  },
+  "summary": {
+    "total": 2,
+    "passed": 2,
+    "failed": 0,
+    "skipped_plan": 0,
+    "total_ms": 147.3,
+    "prep_failed": false,
+    "cleanup_failed": false,
+    "skipped_dependency": 0,
+    "self_healed": 0
+  },
+  "final_status": "passed",
+  "prep": {
+    "strategy": "",
+    "steps": []
+  },
+  "cleanup": {
+    "strategy": "",
+    "steps": []
+  },
+  "finished_at": "2026-11-20T06:12:37.338919+00:00"
+}

@@ -1,0 +1,24 @@
+{
+  "artifact": "odg.json",
+  "generated_at": "2026-12-10T01:46:54Z",
+  "generator": {
+    "name": "api-impact-analyzer",
+    "rule_version": "sha256:89836e61db22"
+  },
+  "inputs": {
+    "registry": {
+      "path": "project\\pipeline_output\\detector\\api_registry.json",
+      "sha256": "a652f24f7b3176ca2f12e390323db3cc4215b124d8745d1530b0e0e3c063f23e"
+    }
+  },
+  "checks": {
+    "static_rules": "ok",
+    "feedback": "absent",
+    "probe_report": "absent"
+  },
+  "state_counts": {
+    "unverified": 537
+  },
+  "unverified_ratio": 1.0,
+  "recoverable": true
+}

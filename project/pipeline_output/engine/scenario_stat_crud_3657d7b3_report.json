@@ -1,0 +1,181 @@
+{
+  "scenario_id": "scenario_stat_crud_3657d7b3",
+  "role": "default",
+  "evidence_kind": "execution",
+  "started_at": "2026-11-20T06:12:39.688761+00:00",
+  "base_url": "http://localhost:8080",
+  "priority": "P0",
+  "description": "stat CRUD 主链路 (1 个接口, 按 ODG 拓扑序)",
+  "on_failure": "continue",
+  "evidence_distribution": {
+    "fact": 1,
+    "inference": 1,
+    "plan": 0,
+    "missing": 0
+  },
+  "safety_warnings": [],
+  "steps": [
+    {
+      "name": "prep_register",
+      "phase": "steps",
+      "api_id": "POST /api/auth/register",
+      "method": "POST",
+      "path": "/api/auth/register",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:39.688802+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 78.1
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": 200,
+          "details": "HTTP 200 == 200"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "in",
+          "passed": true,
+          "actual": 0,
+          "expected": [
+            0,
+            40001,
+            40002,
+            40003,
+            40005,
+            40006,
+            40007,
+            40008,
+            40009,
+            40101,
+            40301,
+            40401,
+            50000
+          ],
+          "details": "0 in [0, 40001, 40002, 40003, 40005, 40006, 40007, 40008, 40009, 40101, 40301, 40401, 50000]",
+          "message": "$.code 应为成功(0)或已存在等业务拒绝码"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "rand4": "",
+        "test_password": "",
+        "test_username": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":0,\\\"msg\\\":\\\"success\\\",\\\"data\\\":{\\\"token\\\":\\\"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MTgiLCJ1c2VybmFtZSI6InRlc3RfZDg4NzVjMjYiLCJyb2xlIjoiVVNFUiIsImlhdCI6MTc5NTE1NTE1OSwiZXhwIjoxNzk1MTYyMzU5fQ.QvNve2gQePc829yLOkasv8spBtXwIg8Lxjqot-WAMgE\\\",\\\"userId\\\":418,\\\"username\\\":\\\"test_d8875c26\\\",\\\"role\\\":\\\"USER\\\"}}\""
+      },
+      "finished_at": "2026-11-20T06:12:39.767071+00:00"
+    },
+    {
+      "name": "admincontroller_get",
+      "phase": "steps",
+      "api_id": "GET /api/admin/stats@AdminController:91",
+      "method": "GET",
+      "path": "/api/admin/stats",
+      "evidence_kind": "fact",
+      "started_at": "2026-11-20T06:12:39.767207+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 25.7
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": 200,
+          "details": "HTTP 200 == 200"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "exists",
+          "passed": true,
+          "actual": 0,
+          "expected": null,
+          "details": "value exists (actual=0)",
+          "message": "响应应包含 code 字段（检测到 Result 响应格式）"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "eq",
+          "passed": true,
+          "actual": 0,
+          "expected": 0,
+          "details": "0 == 0",
+          "message": "$.code 应为成功码 0"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.msg",
+          "operator": "exists",
+          "passed": true,
+          "actual": "\"success\"",
+          "expected": null,
+          "details": "value exists (actual=success)",
+          "message": "响应应包含 msg 字段"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {},
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":0,\\\"msg\\\":\\\"success\\\",\\\"data\\\":{\\\"userCount\\\":418,\\\"productCount\\\":14,\\\"orderCount\\\":8,\\\"orderStatus\\\":{\\\"CREATED\\\":8,\\\"PAID\\\":0,\\\"CANCELLED\\\":0},\\\"productStatus\\\":{\\\"ON_SALE\\\":13,\\\"OFF_SHELF\\\":1}}}\""
+      },
+      "finished_at": "2026-11-20T06:12:39.910637+00:00"
+    }
+  ],
+  "setup": [],
+  "teardown": {
+    "db_cleanup_after": [],
+    "db_cleanup_results": []
+  },
+  "summary": {
+    "total": 2,
+    "passed": 2,
+    "failed": 0,
+    "skipped_plan": 0,
+    "total_ms": 103.8,
+    "prep_failed": false,
+    "cleanup_failed": false,
+    "skipped_dependency": 0,
+    "self_healed": 0
+  },
+  "final_status": "passed",
+  "prep": {
+    "strategy": "",
+    "steps": []
+  },
+  "cleanup": {
+    "strategy": "",
+    "steps": []
+  },
+  "finished_at": "2026-11-20T06:12:39.910789+00:00"
+}

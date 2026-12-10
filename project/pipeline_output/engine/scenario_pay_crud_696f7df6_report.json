@@ -1,0 +1,223 @@
+{
+  "scenario_id": "scenario_pay_crud_696f7df6",
+  "role": "default",
+  "evidence_kind": "execution",
+  "started_at": "2026-11-20T06:12:38.550880+00:00",
+  "base_url": "http://localhost:8080",
+  "priority": "P0",
+  "description": "pay CRUD 主链路 (1 个接口, 按 ODG 拓扑序)",
+  "on_failure": "continue",
+  "evidence_distribution": {
+    "fact": 1,
+    "inference": 1,
+    "plan": 0,
+    "missing": 0
+  },
+  "safety_warnings": [],
+  "steps": [
+    {
+      "name": "prep_register",
+      "phase": "steps",
+      "api_id": "POST /api/auth/register",
+      "method": "POST",
+      "path": "/api/auth/register",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:38.550929+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 97.2
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": 200,
+          "details": "HTTP 200 == 200"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "in",
+          "passed": true,
+          "actual": 0,
+          "expected": [
+            0,
+            40001,
+            40002,
+            40003,
+            40005,
+            40006,
+            40007,
+            40008,
+            40009,
+            40101,
+            40301,
+            40401,
+            50000
+          ],
+          "details": "0 in [0, 40001, 40002, 40003, 40005, 40006, 40007, 40008, 40009, 40101, 40301, 40401, 50000]",
+          "message": "$.code 应为成功(0)或已存在等业务拒绝码"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "rand4": "",
+        "test_password": "",
+        "test_username": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":0,\\\"msg\\\":\\\"success\\\",\\\"data\\\":{\\\"token\\\":\\\"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MTMiLCJ1c2VybmFtZSI6InRlc3RfODQxMmExYmIiLCJyb2xlIjoiVVNFUiIsImlhdCI6MTc5NTE1NTE1OCwiZXhwIjoxNzk1MTYyMzU4fQ.yIdGZ0bbp-O6rMnRYEdI4fu76kG7Sx7BdK0ixMmykvs\\\",\\\"userId\\\":413,\\\"username\\\":\\\"test_8412a1bb\\\",\\\"role\\\":\\\"USER\\\"}}\""
+      },
+      "finished_at": "2026-11-20T06:12:38.648308+00:00"
+    },
+    {
+      "name": "ordercontroller_post",
+      "phase": "steps",
+      "api_id": "POST /api/orders/{id}/pay@OrderController:59",
+      "method": "POST",
+      "path": "/api/orders/1/pay",
+      "evidence_kind": "fact",
+      "started_at": "2026-11-20T06:12:38.648441+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 17.6
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": 200,
+          "details": "HTTP 200 == 200"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "exists",
+          "passed": true,
+          "actual": 40301,
+          "expected": null,
+          "details": "value exists (actual=40301)",
+          "message": "响应应包含 code 字段（检测到 Result 响应格式）"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "in",
+          "passed": true,
+          "actual": 40301,
+          "expected": [
+            0,
+            40001,
+            40002,
+            40003,
+            40005,
+            40006,
+            40007,
+            40008,
+            40009,
+            40101,
+            40301,
+            40401,
+            50000
+          ],
+          "details": "40301 in [0, 40001, 40002, 40003, 40005, 40006, 40007, 40008, 40009, 40101, 40301, 40401, 50000]",
+          "message": "$.code 应为成功(0)或合法业务拒绝码 [40001, 40002, 40003, 40005, 40006, 40007, 40008, 40009, 40101, 40301, 40401, 50000]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.msg",
+          "operator": "exists",
+          "passed": true,
+          "actual": "\"无权限\"",
+          "expected": null,
+          "details": "value exists (actual=无权限)",
+          "message": "响应应包含 msg 字段"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [
+        {
+          "type": "db",
+          "table": "orders",
+          "passed": true,
+          "skipped": true,
+          "details": "DB 未连接, 自动跳过"
+        }
+      ],
+      "consumed_vars": {
+        "id": "",
+        "rand4": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40301,\\\"msg\\\":\\\"无权限\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:38.764992+00:00"
+    }
+  ],
+  "setup": [
+    {
+      "name": "db_cleanup_before",
+      "sql": "DELETE FROM orders WHERE id = 1",
+      "passed": false,
+      "skipped": true,
+      "details": "DB 未连接，跳过清理"
+    }
+  ],
+  "teardown": {
+    "db_cleanup_after": [
+      "DELETE FROM orders WHERE id = ${id}"
+    ],
+    "db_cleanup_results": [
+      {
+        "sql": "DELETE FROM orders WHERE id = 1",
+        "passed": false,
+        "skipped": true,
+        "details": "DB 未连接，跳过清理"
+      }
+    ]
+  },
+  "summary": {
+    "total": 2,
+    "passed": 2,
+    "failed": 0,
+    "skipped_plan": 0,
+    "total_ms": 114.8,
+    "prep_failed": false,
+    "cleanup_failed": false,
+    "skipped_dependency": 0,
+    "self_healed": 0
+  },
+  "final_status": "passed",
+  "prep": {
+    "strategy": "",
+    "steps": []
+  },
+  "cleanup": {
+    "strategy": "",
+    "steps": []
+  },
+  "finished_at": "2026-11-20T06:12:38.765228+00:00"
+}

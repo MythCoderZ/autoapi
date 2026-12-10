@@ -1,0 +1,12 @@
+{
+  "mode": "full",
+  "changed_files": [],
+  "changed_symbols": [],
+  "api_references": [],
+  "lightweight_call_graph": {
+    "nodes": [],
+    "edges": []
+  },
+  "opentia": null,
+  "sema_impact": []
+}

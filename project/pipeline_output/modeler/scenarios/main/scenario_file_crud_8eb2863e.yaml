@@ -1,0 +1,133 @@
+scenario_id: scenario_file_crud_8eb2863e
+description: file CRUD 主链路 (1 个接口, 按 ODG 拓扑序)
+priority: P0
+tags:
+- P0
+- main-flow
+- entity
+- file
+- odg_topology
+roles:
+- name: default
+  auth:
+    strategy: auto_login
+    login_method: POST
+    login_path: /api/auth/login
+    login_body:
+      username: ${test_username}
+      password: ${test_password}
+    token_extract:
+      strategy: jsonpath
+      jsonpath: $.data.token
+    credentials:
+      username: ${test_username}
+      password: ${test_password}
+    token_header: Authorization
+    token_prefix: 'Bearer '
+    register_path: ''
+- name: admin
+  auth:
+    strategy: auto_login
+    login_method: POST
+    login_path: /api/auth/login
+    login_body:
+      username: admin
+      password: admin123
+    token_extract:
+      strategy: jsonpath
+      jsonpath: $.data.token
+    credentials:
+      username: admin
+      password: admin123
+    token_header: Authorization
+    token_prefix: 'Bearer '
+    register_path: ''
+variables:
+- name: run_uuid
+  value: ''
+  strategy: uuid
+- name: test_username
+  value: test_${rand8}
+  strategy: literal
+- name: test_password
+  value: Test@1234
+  strategy: literal
+- name: auto_token
+  value: ''
+  strategy: literal
+- name: filename
+  value: '1'
+  strategy: literal
+on_failure: continue
+setup:
+  db_cleanup_before: []
+teardown:
+  db_cleanup_after: []
+steps:
+- name: prep_register
+  method: POST
+  path: /api/auth/register
+  description: 前置注册测试账号（POST /api/auth/register）
+  _api_id: POST /api/auth/register
+  request:
+    headers:
+      Content-Type: application/json
+    body:
+      username: ${test_username}
+      password: ${test_password}
+      nickname: nick${rand4}
+      email: test${rand4}@example.com
+      phone: '13800138000'
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: in
+      expected:
+      - 0
+      - 40001
+      - 40002
+      - 40003
+      - 40005
+      - 40006
+      - 40007
+      - 40008
+      - 40009
+      - 40101
+      - 40301
+      - 40401
+      - 50000
+      message: $.code 应为成功(0)或已存在等业务拒绝码
+  on_failure: continue
+  evidence_kind: inference
+  tags:
+  - prep
+  - register
+- name: filecontroller_get
+  method: GET
+  path: /api/files/${filename}
+  description: FileController - GET /api/files/{filename:.+}
+  _api_id: GET /api/files/{filename:.+}@FileController:34
+  evidence_kind: fact
+  request:
+    headers:
+      Content-Type: application/json
+  auth_ref: auto_token
+  assertions:
+    status_code: 200
+self_heal:
+  max_retries: 2
+  retry_interval_ms: 500
+  backoff_factor: 2.0
+  retry_status_codes:
+  - 408
+  - 409
+  - 429
+  - 500
+  - 502
+  - 503
+  - 504
+  retry_on_assertion: false
+  on_failure_actions:
+  - refresh_auth
+  - wait_for_upstream

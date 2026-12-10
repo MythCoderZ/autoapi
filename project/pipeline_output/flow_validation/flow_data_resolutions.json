@@ -1,0 +1,70 @@
+[
+  {
+    "step_index": 0,
+    "target_type": "body",
+    "target_path": "couponId",
+    "target_key": "body.couponId",
+    "value": 1,
+    "source_kind": "db_query",
+    "source_expr": "db:template",
+    "evidence": [
+      "db:template:couponId",
+      "template:couponId:fp:356a192b"
+    ],
+    "fingerprint": "fp:356a192b"
+  },
+  {
+    "step_index": 0,
+    "target_type": "path",
+    "target_path": "id",
+    "target_key": "path.id",
+    "value": 1,
+    "source_kind": "db_query",
+    "source_expr": "db:select",
+    "evidence": [
+      "db:coupon.id",
+      "coupon.id:fp:356a192b"
+    ],
+    "fingerprint": "fp:356a192b"
+  },
+  {
+    "step_index": 0,
+    "target_type": "body",
+    "target_path": "status",
+    "target_key": "body.status",
+    "value": "ON_SALE",
+    "source_kind": "code_infer",
+    "source_expr": "enum:first",
+    "evidence": [
+      "registry:enum:POST /api/admin/products@AdminController:72"
+    ],
+    "fingerprint": "fp:5b64dee9"
+  },
+  {
+    "step_index": 2,
+    "target_type": "body",
+    "target_path": "status",
+    "target_key": "body.status",
+    "value": "ON_SALE",
+    "source_kind": "code_infer",
+    "source_expr": "enum:first",
+    "evidence": [
+      "registry:enum:PUT /api/admin/products/{id}@AdminController:77"
+    ],
+    "fingerprint": "fp:5b64dee9"
+  },
+  {
+    "step_index": 0,
+    "target_type": "body",
+    "target_path": "couponId",
+    "target_key": "body.couponId",
+    "value": 1,
+    "source_kind": "db_query",
+    "source_expr": "db:template",
+    "evidence": [
+      "db:template:couponId",
+      "template:couponId:fp:356a192b"
+    ],
+    "fingerprint": "fp:356a192b"
+  }
+]

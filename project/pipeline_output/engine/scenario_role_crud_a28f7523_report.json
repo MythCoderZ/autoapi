@@ -1,0 +1,225 @@
+{
+  "scenario_id": "scenario_role_crud_a28f7523",
+  "role": "default",
+  "evidence_kind": "execution",
+  "started_at": "2026-11-20T06:12:39.457096+00:00",
+  "base_url": "http://localhost:8080",
+  "priority": "P0",
+  "description": "role CRUD 主链路 (1 个接口, 按 ODG 拓扑序)",
+  "on_failure": "continue",
+  "evidence_distribution": {
+    "fact": 1,
+    "inference": 1,
+    "plan": 0,
+    "missing": 0
+  },
+  "safety_warnings": [],
+  "steps": [
+    {
+      "name": "prep_register",
+      "phase": "steps",
+      "api_id": "POST /api/auth/register",
+      "method": "POST",
+      "path": "/api/auth/register",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:39.457195+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 90.8
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": 200,
+          "details": "HTTP 200 == 200"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "in",
+          "passed": true,
+          "actual": 0,
+          "expected": [
+            0,
+            40001,
+            40002,
+            40003,
+            40005,
+            40006,
+            40007,
+            40008,
+            40009,
+            40101,
+            40301,
+            40401,
+            50000
+          ],
+          "details": "0 in [0, 40001, 40002, 40003, 40005, 40006, 40007, 40008, 40009, 40101, 40301, 40401, 50000]",
+          "message": "$.code 应为成功(0)或已存在等业务拒绝码"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "rand4": "",
+        "test_password": "",
+        "test_username": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":0,\\\"msg\\\":\\\"success\\\",\\\"data\\\":{\\\"token\\\":\\\"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MTciLCJ1c2VybmFtZSI6InRlc3RfNDQyMjVjNGQiLCJyb2xlIjoiVVNFUiIsImlhdCI6MTc5NTE1NTE1OSwiZXhwIjoxNzk1MTYyMzU5fQ.BtoiRTnUDorsaUplJ5C_ERU03FVULSNUVarODhO5wng\\\",\\\"userId\\\":417,\\\"username\\\":\\\"test_44225c4d\\\",\\\"role\\\":\\\"USER\\\"}}\""
+      },
+      "finished_at": "2026-11-20T06:12:39.548205+00:00"
+    },
+    {
+      "name": "admincontroller_put",
+      "phase": "steps",
+      "api_id": "PUT /api/admin/users/{id}/role@AdminController:60",
+      "method": "PUT",
+      "path": "/api/admin/users/1/role",
+      "evidence_kind": "fact",
+      "started_at": "2026-11-20T06:12:39.548339+00:00",
+      "security_warnings": [
+        "高危组合: PUT 后台管理资源 /api/admin/users/${id}/role（请确认测试环境与数据可恢复）"
+      ],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 27.7
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": 200,
+          "details": "HTTP 200 == 200"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "exists",
+          "passed": true,
+          "actual": 40001,
+          "expected": null,
+          "details": "value exists (actual=40001)",
+          "message": "响应应包含 code 字段（检测到 Result 响应格式）"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "in",
+          "passed": true,
+          "actual": 40001,
+          "expected": [
+            0,
+            40001,
+            40002,
+            40003,
+            40005,
+            40006,
+            40007,
+            40008,
+            40009,
+            40101,
+            40301,
+            40401,
+            50000
+          ],
+          "details": "40001 in [0, 40001, 40002, 40003, 40005, 40006, 40007, 40008, 40009, 40101, 40301, 40401, 50000]",
+          "message": "$.code 应为成功(0)或合法业务拒绝码 [40001, 40002, 40003, 40005, 40006, 40007, 40008, 40009, 40101, 40301, 40401, 50000]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.msg",
+          "operator": "exists",
+          "passed": true,
+          "actual": "\"role: 角色只能是 ADMIN 或 USER\"",
+          "expected": null,
+          "details": "value exists (actual=role: 角色只能是 ADMIN 或 USER)",
+          "message": "响应应包含 msg 字段"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [
+        {
+          "type": "db",
+          "table": "sys_user",
+          "passed": true,
+          "skipped": true,
+          "details": "DB 未连接, 自动跳过"
+        }
+      ],
+      "consumed_vars": {
+        "id": "",
+        "rand4": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40001,\\\"msg\\\":\\\"role: 角色只能是 ADMIN 或 USER\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:39.677323+00:00"
+    }
+  ],
+  "setup": [
+    {
+      "name": "db_cleanup_before",
+      "sql": "DELETE FROM sys_user WHERE id = 1",
+      "passed": false,
+      "skipped": true,
+      "details": "DB 未连接，跳过清理"
+    }
+  ],
+  "teardown": {
+    "db_cleanup_after": [
+      "DELETE FROM sys_user WHERE id = ${id}"
+    ],
+    "db_cleanup_results": [
+      {
+        "sql": "DELETE FROM sys_user WHERE id = 1",
+        "passed": false,
+        "skipped": true,
+        "details": "DB 未连接，跳过清理"
+      }
+    ]
+  },
+  "summary": {
+    "total": 2,
+    "passed": 2,
+    "failed": 0,
+    "skipped_plan": 0,
+    "total_ms": 118.5,
+    "prep_failed": false,
+    "cleanup_failed": false,
+    "skipped_dependency": 0,
+    "self_healed": 0
+  },
+  "final_status": "passed",
+  "prep": {
+    "strategy": "",
+    "steps": []
+  },
+  "cleanup": {
+    "strategy": "",
+    "steps": []
+  },
+  "finished_at": "2026-11-20T06:12:39.677508+00:00"
+}

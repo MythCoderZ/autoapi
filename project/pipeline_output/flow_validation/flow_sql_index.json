@@ -1,0 +1,752 @@
+{
+  "tables": {
+    "address": {
+      "entity_class": "Address",
+      "table": "address",
+      "columns": {
+        "userId": "user_id",
+        "receiver": "receiver",
+        "phone": "phone",
+        "province": "province",
+        "city": "city",
+        "detail": "detail",
+        "isDefault": "is_default",
+        "id": "id"
+      },
+      "column_types": {
+        "user_id": "bigint",
+        "receiver": "varchar",
+        "phone": "varchar",
+        "province": "varchar",
+        "city": "varchar",
+        "detail": "varchar",
+        "is_default": "boolean",
+        "id": "bigint"
+      },
+      "pk": [
+        "id"
+      ],
+      "unique": [],
+      "sql_source": "jpa:Address.java",
+      "table_source": "annotation",
+      "columns_inv": {
+        "user_id": "userId",
+        "receiver": "receiver",
+        "phone": "phone",
+        "province": "province",
+        "city": "city",
+        "detail": "detail",
+        "is_default": "isDefault",
+        "id": "id"
+      }
+    },
+    "coupon": {
+      "entity_class": "Coupon",
+      "table": "coupon",
+      "columns": {
+        "code": "code",
+        "name": "name",
+        "type": "type",
+        "amount": "amount",
+        "threshold": "threshold",
+        "totalStock": "total_stock",
+        "remainingStock": "remaining_stock",
+        "validFrom": "valid_from",
+        "validTo": "valid_to",
+        "status": "status",
+        "id": "id"
+      },
+      "column_types": {
+        "code": "varchar",
+        "name": "varchar",
+        "type": "coupontype",
+        "amount": "decimal",
+        "threshold": "decimal",
+        "total_stock": "int",
+        "remaining_stock": "int",
+        "valid_from": "timestamp",
+        "valid_to": "timestamp",
+        "status": "couponstatus",
+        "id": "bigint"
+      },
+      "pk": [
+        "id"
+      ],
+      "unique": [
+        "code"
+      ],
+      "sql_source": "jpa:Coupon.java",
+      "table_source": "annotation",
+      "columns_inv": {
+        "code": "code",
+        "name": "name",
+        "type": "type",
+        "amount": "amount",
+        "threshold": "threshold",
+        "total_stock": "totalStock",
+        "remaining_stock": "remainingStock",
+        "valid_from": "validFrom",
+        "valid_to": "validTo",
+        "status": "status",
+        "id": "id"
+      }
+    },
+    "orders": {
+      "entity_class": "OrderEntity",
+      "table": "orders",
+      "columns": {
+        "orderNo": "order_no",
+        "userId": "user_id",
+        "addressId": "address_id",
+        "couponId": "coupon_id",
+        "totalAmount": "total_amount",
+        "discountAmount": "discount_amount",
+        "payAmount": "pay_amount",
+        "status": "status",
+        "idempotencyKey": "idempotency_key",
+        "createdAt": "created_at",
+        "paidAt": "paid_at",
+        "version": "version",
+        "id": "id"
+      },
+      "column_types": {
+        "order_no": "varchar",
+        "user_id": "bigint",
+        "address_id": "bigint",
+        "coupon_id": "bigint",
+        "total_amount": "decimal",
+        "discount_amount": "decimal",
+        "pay_amount": "decimal",
+        "status": "orderstatus",
+        "idempotency_key": "varchar",
+        "created_at": "timestamp",
+        "paid_at": "timestamp",
+        "version": "bigint",
+        "id": "bigint"
+      },
+      "pk": [
+        "id"
+      ],
+      "unique": [
+        "order_no",
+        "idempotency_key"
+      ],
+      "sql_source": "jpa:OrderEntity.java",
+      "table_source": "annotation",
+      "columns_inv": {
+        "order_no": "orderNo",
+        "user_id": "userId",
+        "address_id": "addressId",
+        "coupon_id": "couponId",
+        "total_amount": "totalAmount",
+        "discount_amount": "discountAmount",
+        "pay_amount": "payAmount",
+        "status": "status",
+        "idempotency_key": "idempotencyKey",
+        "created_at": "createdAt",
+        "paid_at": "paidAt",
+        "version": "version",
+        "id": "id"
+      }
+    },
+    "order_item": {
+      "entity_class": "OrderItem",
+      "table": "order_item",
+      "columns": {
+        "orderId": "order_id",
+        "productId": "product_id",
+        "productName": "product_name",
+        "unitPrice": "unit_price",
+        "quantity": "quantity",
+        "id": "id"
+      },
+      "column_types": {
+        "order_id": "bigint",
+        "product_id": "bigint",
+        "product_name": "varchar",
+        "unit_price": "decimal",
+        "quantity": "int",
+        "id": "bigint"
+      },
+      "pk": [
+        "id"
+      ],
+      "unique": [],
+      "sql_source": "jpa:OrderItem.java",
+      "table_source": "annotation",
+      "columns_inv": {
+        "order_id": "orderId",
+        "product_id": "productId",
+        "product_name": "productName",
+        "unit_price": "unitPrice",
+        "quantity": "quantity",
+        "id": "id"
+      }
+    },
+    "product": {
+      "entity_class": "Product",
+      "table": "product",
+      "columns": {
+        "name": "name",
+        "description": "description",
+        "price": "price",
+        "stock": "stock",
+        "status": "status",
+        "version": "version",
+        "createdAt": "created_at",
+        "id": "id"
+      },
+      "column_types": {
+        "name": "varchar",
+        "description": "varchar",
+        "price": "decimal",
+        "stock": "int",
+        "status": "productstatus",
+        "version": "bigint",
+        "created_at": "timestamp",
+        "id": "bigint"
+      },
+      "pk": [
+        "id"
+      ],
+      "unique": [],
+      "sql_source": "jpa:Product.java",
+      "table_source": "annotation",
+      "columns_inv": {
+        "name": "name",
+        "description": "description",
+        "price": "price",
+        "stock": "stock",
+        "status": "status",
+        "version": "version",
+        "created_at": "createdAt",
+        "id": "id"
+      }
+    },
+    "refunds": {
+      "entity_class": "RefundEntity",
+      "table": "refunds",
+      "columns": {
+        "refundNo": "refund_no",
+        "orderId": "order_id",
+        "userId": "user_id",
+        "amount": "amount",
+        "status": "status",
+        "reason": "reason",
+        "createdAt": "created_at",
+        "reviewedAt": "reviewed_at",
+        "reviewRemark": "review_remark",
+        "version": "version",
+        "id": "id"
+      },
+      "column_types": {
+        "refund_no": "varchar",
+        "order_id": "bigint",
+        "user_id": "bigint",
+        "amount": "decimal",
+        "status": "refundstatus",
+        "reason": "varchar",
+        "created_at": "timestamp",
+        "reviewed_at": "timestamp",
+        "review_remark": "varchar",
+        "version": "bigint",
+        "id": "bigint"
+      },
+      "pk": [
+        "id"
+      ],
+      "unique": [
+        "refund_no"
+      ],
+      "sql_source": "jpa:RefundEntity.java",
+      "table_source": "annotation",
+      "columns_inv": {
+        "refund_no": "refundNo",
+        "order_id": "orderId",
+        "user_id": "userId",
+        "amount": "amount",
+        "status": "status",
+        "reason": "reason",
+        "created_at": "createdAt",
+        "reviewed_at": "reviewedAt",
+        "review_remark": "reviewRemark",
+        "version": "version",
+        "id": "id"
+      }
+    },
+    "sys_user": {
+      "entity_class": "SysUser",
+      "table": "sys_user",
+      "columns": {
+        "username": "username",
+        "password": "password",
+        "nickname": "nickname",
+        "email": "email",
+        "phone": "phone",
+        "role": "role",
+        "status": "status",
+        "createdAt": "created_at",
+        "id": "id"
+      },
+      "column_types": {
+        "username": "varchar",
+        "password": "varchar",
+        "nickname": "varchar",
+        "email": "varchar",
+        "phone": "varchar",
+        "role": "role",
+        "status": "userstatus",
+        "created_at": "timestamp",
+        "id": "bigint"
+      },
+      "pk": [
+        "id"
+      ],
+      "unique": [
+        "username"
+      ],
+      "sql_source": "jpa:SysUser.java",
+      "table_source": "annotation",
+      "columns_inv": {
+        "username": "username",
+        "password": "password",
+        "nickname": "nickname",
+        "email": "email",
+        "phone": "phone",
+        "role": "role",
+        "status": "status",
+        "created_at": "createdAt",
+        "id": "id"
+      }
+    },
+    "user_coupon": {
+      "entity_class": "UserCoupon",
+      "table": "user_coupon",
+      "columns": {
+        "userId": "user_id",
+        "couponId": "coupon_id",
+        "status": "status",
+        "claimedAt": "claimed_at",
+        "id": "id"
+      },
+      "column_types": {
+        "user_id": "bigint",
+        "coupon_id": "bigint",
+        "status": "usercouponstatus",
+        "claimed_at": "timestamp",
+        "id": "bigint"
+      },
+      "pk": [
+        "id"
+      ],
+      "unique": [],
+      "sql_source": "jpa:UserCoupon.java",
+      "table_source": "annotation",
+      "columns_inv": {
+        "user_id": "userId",
+        "coupon_id": "couponId",
+        "status": "status",
+        "claimed_at": "claimedAt",
+        "id": "id"
+      }
+    }
+  },
+  "repositories": {
+    "AddressRepository": {
+      "repository": "AddressRepository",
+      "entity": "Address",
+      "table": "address",
+      "methods": {
+        "findByUserIdOrderByIdDesc": {
+          "operation": "READ",
+          "where": [
+            "user_id"
+          ],
+          "order_by": [
+            "id"
+          ],
+          "sql_source": "repository:AddressRepository#findByUserIdOrderByIdDesc"
+        },
+        "findByIdAndUserId": {
+          "operation": "READ",
+          "where": [
+            "id",
+            "user_id"
+          ],
+          "order_by": [],
+          "sql_source": "repository:AddressRepository#findByIdAndUserId"
+        },
+        "countByUserId": {
+          "operation": "READ",
+          "where": [
+            "user_id"
+          ],
+          "order_by": [],
+          "sql_source": "repository:AddressRepository#countByUserId"
+        },
+        "save": {
+          "operation": "INSERT",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:AddressRepository#save"
+        },
+        "saveAll": {
+          "operation": "INSERT",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:AddressRepository#saveAll"
+        }
+      }
+    },
+    "CouponRepository": {
+      "repository": "CouponRepository",
+      "entity": "Coupon",
+      "table": "coupon",
+      "methods": {
+        "findByCode": {
+          "operation": "READ",
+          "where": [
+            "code"
+          ],
+          "order_by": [],
+          "sql_source": "repository:CouponRepository#findByCode"
+        },
+        "findClaimable": {
+          "operation": "READ",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:CouponRepository#findClaimable"
+        },
+        "save": {
+          "operation": "INSERT",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:CouponRepository#save"
+        },
+        "saveAll": {
+          "operation": "INSERT",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:CouponRepository#saveAll"
+        }
+      }
+    },
+    "OrderItemRepository": {
+      "repository": "OrderItemRepository",
+      "entity": "OrderItem",
+      "table": "order_item",
+      "methods": {
+        "findByOrderId": {
+          "operation": "READ",
+          "where": [
+            "der_id"
+          ],
+          "order_by": [],
+          "sql_source": "repository:OrderItemRepository#findByOrderId"
+        },
+        "deleteByOrderId": {
+          "operation": "DELETE",
+          "where": [
+            "der_id"
+          ],
+          "order_by": [],
+          "sql_source": "repository:OrderItemRepository#deleteByOrderId"
+        },
+        "save": {
+          "operation": "INSERT",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:OrderItemRepository#save"
+        },
+        "saveAll": {
+          "operation": "INSERT",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:OrderItemRepository#saveAll"
+        }
+      }
+    },
+    "OrderRepository": {
+      "repository": "OrderRepository",
+      "entity": "OrderEntity",
+      "table": "orders",
+      "methods": {
+        "findByUserIdAndIdempotencyKey": {
+          "operation": "READ",
+          "where": [
+            "user_id",
+            "idempotency_key"
+          ],
+          "order_by": [],
+          "sql_source": "repository:OrderRepository#findByUserIdAndIdempotencyKey"
+        },
+        "findByOrderNo": {
+          "operation": "READ",
+          "where": [
+            "der_no"
+          ],
+          "order_by": [],
+          "sql_source": "repository:OrderRepository#findByOrderNo"
+        },
+        "findByUserId": {
+          "operation": "READ",
+          "where": [
+            "user_id"
+          ],
+          "order_by": [],
+          "sql_source": "repository:OrderRepository#findByUserId"
+        },
+        "findByUserIdAndStatus": {
+          "operation": "READ",
+          "where": [
+            "user_id",
+            "status"
+          ],
+          "order_by": [],
+          "sql_source": "repository:OrderRepository#findByUserIdAndStatus"
+        },
+        "findByStatus": {
+          "operation": "READ",
+          "where": [
+            "status"
+          ],
+          "order_by": [],
+          "sql_source": "repository:OrderRepository#findByStatus"
+        },
+        "countByStatus": {
+          "operation": "READ",
+          "where": [
+            "status"
+          ],
+          "order_by": [],
+          "sql_source": "repository:OrderRepository#countByStatus"
+        },
+        "save": {
+          "operation": "INSERT",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:OrderRepository#save"
+        },
+        "saveAll": {
+          "operation": "INSERT",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:OrderRepository#saveAll"
+        }
+      }
+    },
+    "ProductRepository": {
+      "repository": "ProductRepository",
+      "entity": "Product",
+      "table": "product",
+      "methods": {
+        "findByStatus": {
+          "operation": "READ",
+          "where": [
+            "status"
+          ],
+          "order_by": [],
+          "sql_source": "repository:ProductRepository#findByStatus"
+        },
+        "findByStatusAndNameContainingIgnoreCase": {
+          "operation": "READ",
+          "where": [
+            "status",
+            "name"
+          ],
+          "order_by": [],
+          "sql_source": "repository:ProductRepository#findByStatusAndNameContainingIgnoreCase"
+        },
+        "countByStatus": {
+          "operation": "READ",
+          "where": [
+            "status"
+          ],
+          "order_by": [],
+          "sql_source": "repository:ProductRepository#countByStatus"
+        },
+        "save": {
+          "operation": "INSERT",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:ProductRepository#save"
+        },
+        "saveAll": {
+          "operation": "INSERT",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:ProductRepository#saveAll"
+        }
+      }
+    },
+    "RefundRepository": {
+      "repository": "RefundRepository",
+      "entity": "RefundEntity",
+      "table": "refunds",
+      "methods": {
+        "findByUserId": {
+          "operation": "READ",
+          "where": [
+            "user_id"
+          ],
+          "order_by": [],
+          "sql_source": "repository:RefundRepository#findByUserId"
+        },
+        "findByStatus": {
+          "operation": "READ",
+          "where": [
+            "status"
+          ],
+          "order_by": [],
+          "sql_source": "repository:RefundRepository#findByStatus"
+        },
+        "findByOrderIdOrderByIdDesc": {
+          "operation": "READ",
+          "where": [
+            "der_id"
+          ],
+          "order_by": [
+            "id"
+          ],
+          "sql_source": "repository:RefundRepository#findByOrderIdOrderByIdDesc"
+        },
+        "existsByOrderIdAndStatusIn": {
+          "operation": "READ",
+          "where": [
+            "der_id",
+            "status"
+          ],
+          "order_by": [],
+          "sql_source": "repository:RefundRepository#existsByOrderIdAndStatusIn"
+        },
+        "save": {
+          "operation": "INSERT",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:RefundRepository#save"
+        },
+        "saveAll": {
+          "operation": "INSERT",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:RefundRepository#saveAll"
+        }
+      }
+    },
+    "SysUserRepository": {
+      "repository": "SysUserRepository",
+      "entity": "SysUser",
+      "table": "sys_user",
+      "methods": {
+        "findByUsername": {
+          "operation": "READ",
+          "where": [
+            "username"
+          ],
+          "order_by": [],
+          "sql_source": "repository:SysUserRepository#findByUsername"
+        },
+        "existsByUsername": {
+          "operation": "READ",
+          "where": [
+            "username"
+          ],
+          "order_by": [],
+          "sql_source": "repository:SysUserRepository#existsByUsername"
+        },
+        "findByUsernameContainingIgnoreCaseOrNicknameContainingIgnoreCase": {
+          "operation": "READ",
+          "where": [
+            "username",
+            "nickname"
+          ],
+          "order_by": [],
+          "sql_source": "repository:SysUserRepository#findByUsernameContainingIgnoreCaseOrNicknameContainingIgnoreCase"
+        },
+        "save": {
+          "operation": "INSERT",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:SysUserRepository#save"
+        },
+        "saveAll": {
+          "operation": "INSERT",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:SysUserRepository#saveAll"
+        }
+      }
+    },
+    "UserCouponRepository": {
+      "repository": "UserCouponRepository",
+      "entity": "UserCoupon",
+      "table": "user_coupon",
+      "methods": {
+        "findByUserIdOrderByIdDesc": {
+          "operation": "READ",
+          "where": [
+            "user_id"
+          ],
+          "order_by": [
+            "id"
+          ],
+          "sql_source": "repository:UserCouponRepository#findByUserIdOrderByIdDesc"
+        },
+        "findByIdAndUserId": {
+          "operation": "READ",
+          "where": [
+            "id",
+            "user_id"
+          ],
+          "order_by": [],
+          "sql_source": "repository:UserCouponRepository#findByIdAndUserId"
+        },
+        "findByUserIdAndCouponId": {
+          "operation": "READ",
+          "where": [
+            "user_id",
+            "coupon_id"
+          ],
+          "order_by": [],
+          "sql_source": "repository:UserCouponRepository#findByUserIdAndCouponId"
+        },
+        "existsByUserIdAndCouponId": {
+          "operation": "READ",
+          "where": [
+            "user_id",
+            "coupon_id"
+          ],
+          "order_by": [],
+          "sql_source": "repository:UserCouponRepository#existsByUserIdAndCouponId"
+        },
+        "countByUserIdAndStatus": {
+          "operation": "READ",
+          "where": [
+            "user_id",
+            "status"
+          ],
+          "order_by": [],
+          "sql_source": "repository:UserCouponRepository#countByUserIdAndStatus"
+        },
+        "save": {
+          "operation": "INSERT",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:UserCouponRepository#save"
+        },
+        "saveAll": {
+          "operation": "INSERT",
+          "where": [],
+          "order_by": [],
+          "sql_source": "repository:UserCouponRepository#saveAll"
+        }
+      }
+    }
+  },
+  "mybatis": [],
+  "stats": {
+    "entities": 8,
+    "repositories": 8,
+    "mybatis_statements": 0
+  }
+}

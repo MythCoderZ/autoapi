@@ -1,0 +1,259 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "execution_report.schema.json",
+  "title": "Scenario Execution Report Schema",
+  "description": "runner 执行 scenario yaml 后产出的完整执行报告",
+  "type": "object",
+  "required": ["scenario_id", "status", "duration_ms", "steps"],
+  "properties": {
+    "scenario_id":   { "type": "string" },
+    "status":        { "type": "string", "enum": ["passed", "failed", "passed_with_skips", "defect_found", "error", "skipped", "not_verified"] },
+    "duration_ms":   { "type": "integer" },
+    "role":          { "type": "string" },
+    "mode":          { "type": "string", "enum": ["engine", "codegen_pytest"] },
+    "started_at":    { "type": "string", "format": "date-time" },
+    "finished_at":   { "type": "string", "format": "date-time" },
+    "base_url":      { "type": "string" },
+    "repair_applied": {
+      "type": "object",
+      "description": "Repair Agent 自动恢复详情（若启用且触发）",
+      "properties": {
+        "triggered":       { "type": "boolean" },
+        "action":          { "type": "string" },
+        "attempts":        { "type": "integer" },
+        "step_name":       { "type": "string" },
+        "original_error":  { "type": "string" },
+        "repair_strategy": {
+          "type": "string",
+          "enum": ["retry_with_backoff", "re_extract_var", "re_login_token", "skip_and_continue", "none"]
+        },
+        "result":          { "type": "string", "enum": ["fixed", "failed", "partial"] }
+      }
+    },
+    "fixtures": {
+      "type": "object",
+      "description": "N25 数据构造三档分类求值记录（A 构造 / B 真实 / C 可复用）",
+      "properties": {
+        "records": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name":          { "type": "string" },
+              "tier":          { "type": "string", "enum": ["A", "B", "C"] },
+              "source":        { "type": "string", "enum": ["generate", "db", "preset"] },
+              "required":      { "type": "boolean" },
+              "status":        { "type": "string", "enum": ["generated", "queried", "preset", "missing_value", "not_found", "db_unavailable", "error", "unknown"] },
+              "value_preview": { "type": "string" },
+              "details":       { "type": "string" },
+              "rows":          { "type": "integer" }
+            }
+          }
+        },
+        "unresolved": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "required fixture 未解析的变量名，其消费 step 会被标 dependency_skipped"
+        },
+        "tiers": {
+          "type": "object",
+          "additionalProperties": { "type": "integer" }
+        }
+      }
+    },
+    "dependency_graph": {
+      "type": "array",
+      "description": "N26 显式依赖图：step → depends_on → 执行状态，用于追溯级联跳过原因",
+      "items": {
+        "type": "object",
+        "properties": {
+          "step":           { "type": "string" },
+          "depends_on":     { "type": "array", "items": { "type": "string" } },
+          "status":         { "type": "string" },
+          "cascade_skipped": { "type": "boolean" },
+          "category":       { "type": "string" }
+        }
+      }
+    },
+    "confidence": {
+      "type": "object",
+      "description": "N27 结论可信度三问：验证了什么 / 是否真实执行 / 结果可否复核",
+      "properties": {
+        "verified_what":     { "type": "object" },
+        "actually_executed": { "type": "object" },
+        "reviewable":        { "type": "object" }
+      }
+    },
+    "verification_receipt": {
+      "type": "object",
+      "description": "N16 结论回执态：verified / not_verified（真实执行但零有效断言）/ not_executed",
+      "properties": {
+        "status":              { "type": "string", "enum": ["verified", "not_verified", "not_executed"] },
+        "verified_steps":      { "type": "array", "items": { "type": "string" } },
+        "not_verified_steps":  { "type": "array", "items": { "type": "string" } },
+        "effective_assertions": { "type": "integer" },
+        "note":                { "type": "string" }
+      }
+    },
+    "known_issues": {
+      "type": "array",
+      "description": "N5/N12 已发布（published）已知问题登记；draft 不进入报告",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id":           { "type": "string" },
+          "api_id":       { "type": "string" },
+          "category":     { "type": "string" },
+          "description":  { "type": "string" },
+          "status":       { "type": "string", "enum": ["draft", "published"] },
+          "created_at":   { "type": "string" },
+          "published_at": { "type": "string" }
+        }
+      }
+    },
+    "hermetic": {
+      "type": "object",
+      "description": "N20 先桩后真结构自检结果（--hermetic-check 启用时输出）",
+      "properties": {
+        "enabled":          { "type": "boolean" },
+        "passed":           { "type": "boolean" },
+        "checked_scenarios": { "type": "integer" },
+        "failed_scenarios":  { "type": "integer" },
+        "results":           { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "status", "duration_ms"],
+        "properties": {
+          "name":       { "type": "string" },
+          "method":     { "type": "string" },
+          "path":       { "type": "string" },
+          "status":     { "type": "string", "enum": ["passed", "SELF_HEALED", "failed", "failed_inference_assertion", "error", "blocked", "skipped", "SKIPPED_PLAN_ONLY", "SKIPPED_ABORTED", "SKIPPED_CONDITION", "SKIPPED_PREP_FAILED", "SKIPPED_NOT_REPRODUCIBLE"] },
+          "evidence_state": { "type": "string", "enum": ["not_run", "executed", "error", "blocked"], "description": "P0（Awesome QA Skills）：证据状态，区分真实执行(executed)与未发请求的环境异常(error)/依赖阻断(blocked)/未执行(not_run)" },
+          "duration_ms": { "type": "integer" },
+          "http_status": { "type": "integer" },
+          "self_healed":     { "type": "boolean", "description": "阶段3：该 step 是否经自愈重试后通过" },
+          "self_heal_attempt": { "type": "integer", "description": "阶段3：该 step 自愈重试次数" },
+          "applicability": { "type": "string", "enum": ["reproducible", "condition_unknown", "not_reproducible"], "description": "P2-3：负向规则前提可满足性，用于运行期复核与失败归因" },
+          "depends_on": { "type": "array", "items": { "type": "string" }, "description": "N26 声明的前置 step 名称" },
+          "dependency_skipped": { "type": "boolean", "description": "N25/N26：因 fixture 未解析或上游依赖未通过而级联跳过（不计缺陷）" },
+          "skipped_by": { "type": "array", "items": { "type": "string" }, "description": "N26 未通过的上游 step 名称" },
+          "skipped_by_fixture": { "type": "array", "items": { "type": "string" }, "description": "N25 未解析的 fixture 变量名" },
+          "verification_status": { "type": "string", "enum": ["verified", "not_verified", "not_executed"], "description": "N16 该 step 是否验证到有效断言" },
+          "request": {
+            "type": "object",
+            "properties": {
+              "headers": { "type": "object" },
+              "body":    {}
+            }
+          },
+          "response": {
+            "type": "object",
+            "properties": {
+              "headers": { "type": "object" },
+              "body":    {}
+            }
+          },
+          "assertions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type":     { "type": "string", "enum": ["status_code", "jsonpath", "header", "schema"] },
+                "path":     { "type": "string" },
+                "operator": { "type": "string" },
+                "expected": {},
+                "actual":   {},
+                "passed":   { "type": "boolean" },
+                "message":  { "type": "string" }
+              }
+            }
+          },
+          "db_asserts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "table":      { "type": "string" },
+                "column":     { "type": "string" },
+                "operator":   { "type": "string" },
+                "expected":   {},
+                "actual":     {},
+                "passed":     { "type": "boolean" },
+                "description": { "type": "string" }
+              }
+            }
+          },
+          "extracts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name":     { "type": "string" },
+                "jsonpath": { "type": "string" },
+                "value":    {}
+              }
+            }
+          },
+          "retry": {
+            "type": "object",
+            "properties": {
+              "attempts":    { "type": "integer" },
+              "total_ms":    { "type": "integer" },
+              "poll_until":  { "type": "boolean" },
+              "final_status": { "type": "string" }
+            }
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "type":       { "type": "string" },
+              "message":    { "type": "string" },
+              "stack_trace": { "type": "string" }
+            }
+          },
+          "failure_classification": {
+            "type": "object",
+            "description": "P2-4：失败 step 的自动分类，帮助开发者快速定位根因",
+            "properties": {
+              "category": {
+                "type": "string",
+                "enum": ["test_fragile", "auth_missing", "param_invalid", "env_drift", "real_bug", "unknown", "environment_unavailable", "dependency_unresolved", "dependency_skipped", "dependency_extract_failed", "known_issue", "flaky"]
+              },
+              "evidence": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "confidence": {
+                "type": "number",
+                "minimum": 0.0,
+                "maximum": 1.0
+              }
+            },
+            "required": ["category", "evidence", "confidence"]
+          }
+        }
+      }
+    },
+    "db_check_summary": {
+      "type": "object",
+      "properties": {
+        "db_type":     { "type": "string" },
+        "queries_run": { "type": "integer" },
+        "assertions_passed": { "type": "integer" },
+        "assertions_failed": { "type": "integer" }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "properties": {
+        "runner_version": { "type": "string" },
+        "python_version": { "type": "string" },
+        "os":             { "type": "string" }
+      }
+    }
+  }
+}

@@ -1,0 +1,191 @@
+scenario_id: regression_AddressController_put_e27c9553
+scenario_type: regression
+description: 调用图回归链路 — PUT /api/addresses/{id}@AddressController:45 (6 个 caller)
+priority: P1
+evidence_state: not_run
+tags:
+- regression
+- caller_propagation
+roles:
+- name: default
+  auth:
+    strategy: auto_login
+    login_method: POST
+    login_path: /api/auth/login
+    login_body:
+      username: ${test_username}
+      password: ${test_password}
+    token_extract:
+      strategy: jsonpath
+      jsonpath: $.data.token
+    credentials:
+      username: ${test_username}
+      password: ${test_password}
+    token_header: Authorization
+    token_prefix: 'Bearer '
+    register_path: /api/auth/register
+variables:
+- name: run_uuid
+  value: ''
+  strategy: uuid
+- name: test_username
+  value: test_${rand8}
+  strategy: literal
+- name: test_password
+  value: Test@1234
+  strategy: literal
+- name: test_email
+  value: test_${run_uuid}@example.com
+  strategy: literal
+- name: test_phone
+  value: '13800138000'
+  strategy: literal
+- name: auto_token
+  value: ''
+  strategy: literal
+- name: id
+  value: '1'
+  strategy: literal
+on_failure: continue
+setup:
+  db_cleanup_before: []
+teardown:
+  db_cleanup_after: []
+steps:
+- name: regression_caller_0_POST__api_auth_login_AuthController_34
+  description: 调用者回归验证 — POST /api/auth/login@AuthController:34 (caller) → PUT /api/addresses/{id}@AddressController:45
+    (target), edge_type=auth_required
+  method: POST
+  path: /api/auth/login
+  _api_id: POST /api/auth/login@AuthController:34
+  assertions:
+    status_code: 200
+  on_failure: continue
+  evidence_kind: inference
+  validation_method: 重放调用者 POST /api/auth/login@AuthController:34 请求并断言目标接口 PUT /api/addresses/{id}@AddressController:45
+    不受影响（成功或业务码成功）
+  close_condition: 调用者 POST /api/auth/login@AuthController:34 回归验证通过且目标接口 PUT /api/addresses/{id}@AddressController:45
+    行为与基线一致
+  tags:
+  - regression
+  - caller_propagation
+  - auth_required
+- name: regression_caller_1_POST__api_auth_logout_AuthController_45
+  description: 调用者回归验证 — POST /api/auth/logout@AuthController:45 (caller) → PUT /api/addresses/{id}@AddressController:45
+    (target), edge_type=param_match
+  method: POST
+  path: /api/auth/logout
+  _api_id: POST /api/auth/logout@AuthController:45
+  assertions:
+    status_code: 200
+  on_failure: continue
+  evidence_kind: inference
+  validation_method: 重放调用者 POST /api/auth/logout@AuthController:45 请求并断言目标接口 PUT /api/addresses/{id}@AddressController:45
+    不受影响（成功或业务码成功）
+  close_condition: 调用者 POST /api/auth/logout@AuthController:45 回归验证通过且目标接口 PUT /api/addresses/{id}@AddressController:45
+    行为与基线一致
+  tags:
+  - regression
+  - caller_propagation
+  - param_match
+- name: regression_caller_2_PUT__api_admin_users__id__role_AdminController_60
+  description: 调用者回归验证 — PUT /api/admin/users/{id}/role@AdminController:60 (caller)
+    → PUT /api/addresses/{id}@AddressController:45 (target), edge_type=param_match
+  method: PUT
+  path: /api/admin/users/${id}/role
+  _api_id: PUT /api/admin/users/{id}/role@AdminController:60
+  assertions:
+    status_code: 200
+  on_failure: continue
+  evidence_kind: inference
+  validation_method: 重放调用者 PUT /api/admin/users/{id}/role@AdminController:60 请求并断言目标接口
+    PUT /api/addresses/{id}@AddressController:45 不受影响（成功或业务码成功）
+  close_condition: 调用者 PUT /api/admin/users/{id}/role@AdminController:60 回归验证通过且目标接口
+    PUT /api/addresses/{id}@AddressController:45 行为与基线一致
+  tags:
+  - regression
+  - caller_propagation
+  - param_match
+  auth_ref: auto_token
+- name: regression_caller_3_PUT__api_admin_products__id__AdminController_71
+  description: 调用者回归验证 — PUT /api/admin/products/{id}@AdminController:71 (caller)
+    → PUT /api/addresses/{id}@AddressController:45 (target), edge_type=param_match
+  method: PUT
+  path: /api/admin/products/${id}
+  _api_id: PUT /api/admin/products/{id}@AdminController:71
+  assertions:
+    status_code: 200
+  on_failure: continue
+  evidence_kind: inference
+  validation_method: 重放调用者 PUT /api/admin/products/{id}@AdminController:71 请求并断言目标接口
+    PUT /api/addresses/{id}@AddressController:45 不受影响（成功或业务码成功）
+  close_condition: 调用者 PUT /api/admin/products/{id}@AdminController:71 回归验证通过且目标接口
+    PUT /api/addresses/{id}@AddressController:45 行为与基线一致
+  tags:
+  - regression
+  - caller_propagation
+  - param_match
+  auth_ref: auto_token
+- name: regression_caller_4_DELETE__api_admin_products__id__AdminController_77
+  description: 调用者回归验证 — DELETE /api/admin/products/{id}@AdminController:77 (caller)
+    → PUT /api/addresses/{id}@AddressController:45 (target), edge_type=param_match
+  method: DELETE
+  path: /api/admin/products/${id}
+  _api_id: DELETE /api/admin/products/{id}@AdminController:77
+  assertions:
+    status_code: 200
+  on_failure: continue
+  evidence_kind: inference
+  validation_method: 重放调用者 DELETE /api/admin/products/{id}@AdminController:77 请求并断言目标接口
+    PUT /api/addresses/{id}@AddressController:45 不受影响（成功或业务码成功）
+  close_condition: 调用者 DELETE /api/admin/products/{id}@AdminController:77 回归验证通过且目标接口
+    PUT /api/addresses/{id}@AddressController:45 行为与基线一致
+  tags:
+  - regression
+  - caller_propagation
+  - param_match
+  auth_ref: auto_token
+- name: regression_caller_5_GET__api_users__id__UserController_42
+  description: 调用者回归验证 — GET /api/users/{id}@UserController:42 (caller) → PUT /api/addresses/{id}@AddressController:45
+    (target), edge_type=fk_reference
+  method: GET
+  path: /api/users/${id}
+  _api_id: GET /api/users/{id}@UserController:42
+  assertions:
+    status_code: 200
+  on_failure: continue
+  evidence_kind: inference
+  validation_method: 重放调用者 GET /api/users/{id}@UserController:42 请求并断言目标接口 PUT /api/addresses/{id}@AddressController:45
+    不受影响（成功或业务码成功）
+  close_condition: 调用者 GET /api/users/{id}@UserController:42 回归验证通过且目标接口 PUT /api/addresses/{id}@AddressController:45
+    行为与基线一致
+  tags:
+  - regression
+  - caller_propagation
+  - fk_reference
+  auth_ref: auto_token
+- name: regression_target_PUT__api_addresses__id__AddressController_45
+  description: 回归目标接口执行 — PUT /api/addresses/{id}@AddressController:45
+  method: PUT
+  path: /api/addresses/${id}
+  _api_id: PUT /api/addresses/{id}@AddressController:45
+  assertions:
+    status_code: 200
+  on_failure: continue
+  evidence_kind: fact
+  validation_method: 真实执行目标接口 PUT /api/addresses/{id}@AddressController:45 并断言返回与基线一致
+  close_condition: 目标接口 PUT /api/addresses/{id}@AddressController:45 执行通过且响应符合预期
+  tags:
+  - regression
+  - target
+  request:
+    headers:
+      Content-Type: application/json
+    body:
+      receiver: test${rand4}
+      phone: test${rand4}
+      province: test${rand4}
+      city: test${rand4}
+      detail: test${rand4}
+      isDefault: test${rand4}
+  auth_ref: auto_token

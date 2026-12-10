@@ -1,0 +1,287 @@
+{
+  "owasp_api_top10": {
+    "API1": "Broken Object Level Authorization (BOLA)",
+    "API2": "Broken Authentication",
+    "API3": "Broken Object Property Level Authorization (BFLA)",
+    "API4": "Unrestricted Resource Consumption",
+    "API5": "Broken Function Level Authorization (BFLA)",
+    "API6": "Unrestricted Access to Sensitive Business Flows",
+    "API7": "Server-Side Request Forgery (SSRF)",
+    "API8": "Security Misconfiguration",
+    "API9": "Improper Inventory Management",
+    "API10": "Unsafe Consumption of APIs"
+  },
+  "n_rule_to_owasp": {
+    "N1": [
+      "API7"
+    ],
+    "N2": [
+      "API2",
+      "API5"
+    ],
+    "N3": [
+      "API7"
+    ],
+    "N4": [
+      "API8"
+    ],
+    "N5": [
+      "API1"
+    ],
+    "N6": [
+      "API1",
+      "API5"
+    ],
+    "N7": [
+      "API4"
+    ],
+    "N8": [
+      "API8"
+    ]
+  },
+  "matrix": {
+    "N1": {
+      "API7": [
+        "GET /api/addresses@AddressController:34",
+        "POST /api/addresses@AddressController:39",
+        "PUT /api/addresses/{id}@AddressController:45",
+        "DELETE /api/addresses/{id}@AddressController:52",
+        "GET /api/admin/users@AdminController:52",
+        "PUT /api/admin/users/{id}/role@AdminController:60",
+        "POST /api/admin/products@AdminController:66",
+        "PUT /api/admin/products/{id}@AdminController:71",
+        "DELETE /api/admin/products/{id}@AdminController:77",
+        "GET /api/admin/orders@AdminController:83",
+        "POST /api/auth/register@AuthController:29",
+        "POST /api/auth/login@AuthController:34",
+        "POST /api/auth/refresh@AuthController:39",
+        "POST /api/auth/logout@AuthController:45",
+        "POST /api/coupons/{id}/claim@CouponController:35",
+        "GET /api/coupons/mine@CouponController:41",
+        "GET /api/files/{filename:.+}@FileController:34",
+        "POST /api/orders@OrderController:37",
+        "GET /api/orders/mine@OrderController:44",
+        "GET /api/orders/{id}@OrderController:53",
+        "POST /api/orders/{id}/pay@OrderController:59",
+        "POST /api/orders/{id}/cancel@OrderController:65",
+        "GET /api/public/products@PublicController:35",
+        "GET /api/public/products/{id}@PublicController:43",
+        "GET /api/users/me@UserController:31",
+        "PUT /api/users/me@UserController:36",
+        "GET /api/users/{id}@UserController:42"
+      ]
+    },
+    "N2": {
+      "API2": [
+        "GET /api/addresses@AddressController:34",
+        "POST /api/addresses@AddressController:39",
+        "PUT /api/addresses/{id}@AddressController:45",
+        "DELETE /api/addresses/{id}@AddressController:52",
+        "GET /api/admin/users@AdminController:52",
+        "PUT /api/admin/users/{id}/role@AdminController:60",
+        "POST /api/admin/products@AdminController:66",
+        "PUT /api/admin/products/{id}@AdminController:71",
+        "DELETE /api/admin/products/{id}@AdminController:77",
+        "GET /api/admin/orders@AdminController:83",
+        "GET /api/admin/stats@AdminController:91",
+        "DELETE /api/admin/cache@AdminController:96",
+        "GET /api/coupons@CouponController:30",
+        "POST /api/coupons/{id}/claim@CouponController:35",
+        "GET /api/coupons/mine@CouponController:41",
+        "POST /api/files/upload@FileController:29",
+        "GET /api/files/{filename:.+}@FileController:34",
+        "POST /api/orders@OrderController:37",
+        "GET /api/orders/mine@OrderController:44",
+        "GET /api/orders/{id}@OrderController:53",
+        "POST /api/orders/{id}/pay@OrderController:59",
+        "POST /api/orders/{id}/cancel@OrderController:65",
+        "GET /api/users/me@UserController:31",
+        "PUT /api/users/me@UserController:36",
+        "GET /api/users/{id}@UserController:42"
+      ],
+      "API5": [
+        "GET /api/addresses@AddressController:34",
+        "POST /api/addresses@AddressController:39",
+        "PUT /api/addresses/{id}@AddressController:45",
+        "DELETE /api/addresses/{id}@AddressController:52",
+        "GET /api/admin/users@AdminController:52",
+        "PUT /api/admin/users/{id}/role@AdminController:60",
+        "POST /api/admin/products@AdminController:66",
+        "PUT /api/admin/products/{id}@AdminController:71",
+        "DELETE /api/admin/products/{id}@AdminController:77",
+        "GET /api/admin/orders@AdminController:83",
+        "GET /api/admin/stats@AdminController:91",
+        "DELETE /api/admin/cache@AdminController:96",
+        "GET /api/coupons@CouponController:30",
+        "POST /api/coupons/{id}/claim@CouponController:35",
+        "GET /api/coupons/mine@CouponController:41",
+        "POST /api/files/upload@FileController:29",
+        "GET /api/files/{filename:.+}@FileController:34",
+        "POST /api/orders@OrderController:37",
+        "GET /api/orders/mine@OrderController:44",
+        "GET /api/orders/{id}@OrderController:53",
+        "POST /api/orders/{id}/pay@OrderController:59",
+        "POST /api/orders/{id}/cancel@OrderController:65",
+        "GET /api/users/me@UserController:31",
+        "PUT /api/users/me@UserController:36",
+        "GET /api/users/{id}@UserController:42"
+      ]
+    },
+    "N3": {
+      "API7": [
+        "GET /api/addresses@AddressController:34",
+        "POST /api/addresses@AddressController:39",
+        "PUT /api/addresses/{id}@AddressController:45",
+        "DELETE /api/addresses/{id}@AddressController:52",
+        "PUT /api/admin/users/{id}/role@AdminController:60",
+        "POST /api/admin/products@AdminController:66",
+        "PUT /api/admin/products/{id}@AdminController:71",
+        "POST /api/auth/register@AuthController:29",
+        "POST /api/auth/login@AuthController:34",
+        "POST /api/auth/refresh@AuthController:39",
+        "POST /api/auth/logout@AuthController:45",
+        "POST /api/coupons/{id}/claim@CouponController:35",
+        "GET /api/coupons/mine@CouponController:41",
+        "POST /api/orders@OrderController:37",
+        "GET /api/orders/mine@OrderController:44",
+        "GET /api/orders/{id}@OrderController:53",
+        "POST /api/orders/{id}/pay@OrderController:59",
+        "POST /api/orders/{id}/cancel@OrderController:65",
+        "GET /api/users/me@UserController:31",
+        "PUT /api/users/me@UserController:36",
+        "GET /api/users/{id}@UserController:42"
+      ]
+    },
+    "N4": {
+      "API8": [
+        "POST /api/addresses@AddressController:39",
+        "POST /api/admin/products@AdminController:66",
+        "POST /api/auth/register@AuthController:29",
+        "POST /api/auth/login@AuthController:34",
+        "POST /api/auth/refresh@AuthController:39",
+        "POST /api/auth/logout@AuthController:45",
+        "POST /api/coupons/{id}/claim@CouponController:35",
+        "POST /api/files/upload@FileController:29",
+        "POST /api/orders@OrderController:37",
+        "POST /api/orders/{id}/pay@OrderController:59",
+        "POST /api/orders/{id}/cancel@OrderController:65"
+      ]
+    },
+    "N5": {
+      "API1": [
+        "PUT /api/addresses/{id}@AddressController:45",
+        "DELETE /api/addresses/{id}@AddressController:52",
+        "PUT /api/admin/users/{id}/role@AdminController:60",
+        "PUT /api/admin/products/{id}@AdminController:71",
+        "DELETE /api/admin/products/{id}@AdminController:77",
+        "GET /api/files/{filename:.+}@FileController:34",
+        "GET /api/orders/{id}@OrderController:53",
+        "GET /api/public/products/{id}@PublicController:43",
+        "GET /api/users/{id}@UserController:42"
+      ]
+    },
+    "N6": {
+      "API1": [
+        "PUT /api/addresses/{id}@AddressController:45",
+        "DELETE /api/addresses/{id}@AddressController:52",
+        "PUT /api/admin/users/{id}/role@AdminController:60",
+        "PUT /api/admin/products/{id}@AdminController:71",
+        "DELETE /api/admin/products/{id}@AdminController:77",
+        "POST /api/coupons/{id}/claim@CouponController:35",
+        "GET /api/files/{filename:.+}@FileController:34",
+        "GET /api/orders/{id}@OrderController:53",
+        "POST /api/orders/{id}/pay@OrderController:59",
+        "POST /api/orders/{id}/cancel@OrderController:65",
+        "GET /api/users/{id}@UserController:42"
+      ],
+      "API5": [
+        "PUT /api/addresses/{id}@AddressController:45",
+        "DELETE /api/addresses/{id}@AddressController:52",
+        "PUT /api/admin/users/{id}/role@AdminController:60",
+        "PUT /api/admin/products/{id}@AdminController:71",
+        "DELETE /api/admin/products/{id}@AdminController:77",
+        "POST /api/coupons/{id}/claim@CouponController:35",
+        "GET /api/files/{filename:.+}@FileController:34",
+        "GET /api/orders/{id}@OrderController:53",
+        "POST /api/orders/{id}/pay@OrderController:59",
+        "POST /api/orders/{id}/cancel@OrderController:65",
+        "GET /api/users/{id}@UserController:42"
+      ]
+    },
+    "N7": {
+      "API4": [
+        "GET /api/addresses@AddressController:34",
+        "POST /api/addresses@AddressController:39",
+        "PUT /api/addresses/{id}@AddressController:45",
+        "DELETE /api/addresses/{id}@AddressController:52",
+        "PUT /api/admin/users/{id}/role@AdminController:60",
+        "POST /api/admin/products@AdminController:66",
+        "PUT /api/admin/products/{id}@AdminController:71",
+        "POST /api/auth/register@AuthController:29",
+        "POST /api/auth/login@AuthController:34",
+        "POST /api/auth/refresh@AuthController:39",
+        "POST /api/auth/logout@AuthController:45",
+        "POST /api/coupons/{id}/claim@CouponController:35",
+        "GET /api/coupons/mine@CouponController:41",
+        "POST /api/orders@OrderController:37",
+        "GET /api/orders/mine@OrderController:44",
+        "GET /api/orders/{id}@OrderController:53",
+        "POST /api/orders/{id}/pay@OrderController:59",
+        "POST /api/orders/{id}/cancel@OrderController:65",
+        "GET /api/users/me@UserController:31",
+        "PUT /api/users/me@UserController:36",
+        "GET /api/users/{id}@UserController:42"
+      ]
+    },
+    "N8": {
+      "API8": [
+        "GET /api/addresses@AddressController:34",
+        "POST /api/addresses@AddressController:39",
+        "PUT /api/addresses/{id}@AddressController:45",
+        "DELETE /api/addresses/{id}@AddressController:52",
+        "GET /api/admin/users@AdminController:52",
+        "PUT /api/admin/users/{id}/role@AdminController:60",
+        "POST /api/admin/products@AdminController:66",
+        "PUT /api/admin/products/{id}@AdminController:71",
+        "DELETE /api/admin/products/{id}@AdminController:77",
+        "GET /api/admin/orders@AdminController:83",
+        "GET /api/admin/stats@AdminController:91",
+        "DELETE /api/admin/cache@AdminController:96",
+        "POST /api/auth/register@AuthController:29",
+        "POST /api/auth/login@AuthController:34",
+        "POST /api/auth/refresh@AuthController:39",
+        "POST /api/auth/logout@AuthController:45",
+        "GET /api/coupons@CouponController:30",
+        "POST /api/coupons/{id}/claim@CouponController:35",
+        "GET /api/coupons/mine@CouponController:41",
+        "POST /api/files/upload@FileController:29",
+        "GET /api/files/{filename:.+}@FileController:34",
+        "POST /api/orders@OrderController:37",
+        "GET /api/orders/mine@OrderController:44",
+        "GET /api/orders/{id}@OrderController:53",
+        "POST /api/orders/{id}/pay@OrderController:59",
+        "POST /api/orders/{id}/cancel@OrderController:65",
+        "GET /api/public/ping@PublicController:30",
+        "GET /api/public/products@PublicController:35",
+        "GET /api/public/products/{id}@PublicController:43",
+        "GET /api/users/me@UserController:31",
+        "PUT /api/users/me@UserController:36",
+        "GET /api/users/{id}@UserController:42"
+      ]
+    }
+  },
+  "coverage_per_owasp": {
+    "API1": 20,
+    "API2": 25,
+    "API3": 0,
+    "API4": 21,
+    "API5": 36,
+    "API6": 0,
+    "API7": 48,
+    "API8": 43,
+    "API9": 0,
+    "API10": 0
+  },
+  "total_interfaces": 32,
+  "generated_from": "api-negative-scenario-modeler"
+}

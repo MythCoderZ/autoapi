@@ -1,0 +1,203 @@
+{
+  "scenario_id": "regression_AddressController_get_3bdd01b4",
+  "role": "default",
+  "evidence_kind": "execution",
+  "started_at": "2026-11-20T06:12:28.323352+00:00",
+  "base_url": "http://localhost:8080",
+  "priority": "P1",
+  "description": "调用图回归链路 — GET /api/addresses@AddressController:34 (3 个 caller)",
+  "on_failure": "continue",
+  "evidence_distribution": {
+    "fact": 1,
+    "inference": 3,
+    "plan": 0,
+    "missing": 0
+  },
+  "safety_warnings": [],
+  "steps": [
+    {
+      "name": "regression_caller_0_POST__api_auth_login_AuthController_34",
+      "phase": "steps",
+      "api_id": "POST /api/auth/login@AuthController:34",
+      "method": "POST",
+      "path": "/api/auth/login",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:28.323383+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 19.0
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": 200,
+          "details": "HTTP 200 == 200"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {},
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40002,\\\"msg\\\":\\\"请求体类型/JSON 解析错误\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:28.342449+00:00"
+    },
+    {
+      "name": "regression_caller_1_POST__api_addresses_AddressController_39",
+      "phase": "steps",
+      "api_id": "POST /api/addresses@AddressController:39",
+      "method": "POST",
+      "path": "/api/addresses",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:28.342587+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 28.2
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": 200,
+          "details": "HTTP 200 == 200"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {},
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40002,\\\"msg\\\":\\\"请求体类型/JSON 解析错误\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:28.561552+00:00"
+    },
+    {
+      "name": "regression_caller_2_PUT__api_addresses__id__AddressController_45",
+      "phase": "steps",
+      "api_id": "PUT /api/addresses/{id}@AddressController:45",
+      "method": "PUT",
+      "path": "/api/addresses/1",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:28.561686+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 5.1
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": 200,
+          "details": "HTTP 200 == 200"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {
+        "id": ""
+      },
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40002,\\\"msg\\\":\\\"请求体类型/JSON 解析错误\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:28.566899+00:00"
+    },
+    {
+      "name": "regression_target_GET__api_addresses_AddressController_34",
+      "phase": "steps",
+      "api_id": "GET /api/addresses@AddressController:34",
+      "method": "GET",
+      "path": "/api/addresses",
+      "evidence_kind": "fact",
+      "started_at": "2026-11-20T06:12:28.567017+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 26.4
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": 200,
+          "details": "HTTP 200 == 200"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {},
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":0,\\\"msg\\\":\\\"success\\\",\\\"data\\\":[]}\""
+      },
+      "finished_at": "2026-11-20T06:12:28.593457+00:00"
+    }
+  ],
+  "setup": [],
+  "teardown": {
+    "db_cleanup_after": [],
+    "db_cleanup_results": []
+  },
+  "summary": {
+    "total": 4,
+    "passed": 4,
+    "failed": 0,
+    "skipped_plan": 0,
+    "total_ms": 78.7,
+    "prep_failed": false,
+    "cleanup_failed": false,
+    "skipped_dependency": 0,
+    "self_healed": 0
+  },
+  "final_status": "passed",
+  "prep": {
+    "strategy": "",
+    "steps": []
+  },
+  "cleanup": {
+    "strategy": "",
+    "steps": []
+  },
+  "finished_at": "2026-11-20T06:12:28.593596+00:00"
+}

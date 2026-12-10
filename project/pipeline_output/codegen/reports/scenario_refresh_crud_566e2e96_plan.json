@@ -1,0 +1,30 @@
+{
+  "scenario_id": "scenario_refresh_crud_566e2e96",
+  "scenario_class": "ScenarioRefreshCrud566e2e96Test",
+  "scenario_source": "project\\pipeline_output\\modeler\\scenarios\\main\\scenario_refresh_crud_566e2e96.yaml",
+  "generated_at": "2026-11-18T00:12:33",
+  "source": "codegen",
+  "priority": "P0",
+  "steps": [
+    {
+      "phase": "main",
+      "index": 1,
+      "name": "prep_register",
+      "api_id": "POST /api/auth/register",
+      "method": "POST",
+      "path": "/api/auth/register",
+      "test_method": "test_prep_register",
+      "status": "PLANNED"
+    },
+    {
+      "phase": "main",
+      "index": 2,
+      "name": "authcontroller_post",
+      "api_id": "POST /api/auth/refresh@AuthController:39",
+      "method": "POST",
+      "path": "/api/auth/refresh",
+      "test_method": "test_authcontroller_post",
+      "status": "PLANNED"
+    }
+  ]
+}

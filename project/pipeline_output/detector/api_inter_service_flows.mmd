@@ -1,0 +1,723 @@
+%% Mermaid API Flow Diagram
+%% 左侧为 HTTP 请求，右侧为 DB 表
+flowchart LR
+
+%% === 全局样式定义 ===
+classDef http fill:#e1f5fe,stroke:#0288d1,color:#01579b,stroke-width:2px
+classDef ctrl fill:#fff3e0,stroke:#ef6c00,color:#e65100,stroke-width:2px
+classDef svc fill:#e8f5e9,stroke:#388e3c,color:#1b5e20,stroke-width:1px
+classDef map fill:#fce4ec,stroke:#c2185b,color:#880e4f,stroke-width:1px
+classDef db fill:#ede7f6,stroke:#5e35b1,color:#311b92,stroke-width:2px
+classDef static fill:#fafafa,stroke:#9e9e9e,color:#424242,stroke-width:1px,stroke-dasharray:5 5
+%% ---
+flowchart LR
+
+subgraph SG_AddressController["AddressController  (8 个接口)"]
+N0HTTP["GET /api/addresses"]
+N1CTRL["AddressController"]
+N0HTTP --> N1CTRL
+N2SVC["AddressService.list"]
+N3MAP["AddressRepository.findByUserIdOrderByIdDesc"]
+N1CTRL --> N2SVC
+N2SVC --> N3MAP
+N4DB[("address [READ]")]
+N3MAP --> N4DB
+N5HTTP["POST /api/addresses"]
+N6CTRL["AddressController"]
+N5HTTP --> N6CTRL
+N7SVC["AddressService.create"]
+N8MAP["AddressRepository.save"]
+N6CTRL --> N7SVC
+N7SVC --> N8MAP
+N9DB[("address [INSERT]")]
+N8MAP --> N9DB
+N10DB[("address [READ]")]
+N8MAP --> N10DB
+N11HTTP["PUT /api/addresses/{id}"]
+N12CTRL["AddressController"]
+N11HTTP --> N12CTRL
+N13SVC["AddressService.update"]
+N14MAP["AddressRepository.save"]
+N12CTRL --> N13SVC
+N13SVC --> N14MAP
+N15DB[("address [INSERT]")]
+N14MAP --> N15DB
+N16HTTP["DELETE /api/addresses/{id}"]
+N17CTRL["AddressController"]
+N16HTTP --> N17CTRL
+N18SVC["AddressService.delete"]
+N19MAP["AddressRepository.delete"]
+N17CTRL --> N18SVC
+N18SVC --> N19MAP
+N20DB[("address [DELETE]")]
+N19MAP --> N20DB
+N21HTTP["GET /api/addresses"]
+N22CTRL["AddressController"]
+N21HTTP --> N22CTRL
+N23SVC["AddressService.list"]
+N24MAP["AddressRepository.findByUserIdOrderByIdDesc"]
+N22CTRL --> N23SVC
+N23SVC --> N24MAP
+N25DB[("address [READ]")]
+N24MAP --> N25DB
+N26HTTP["POST /api/addresses"]
+N27CTRL["AddressController"]
+N26HTTP --> N27CTRL
+N28SVC["AddressService.create"]
+N29MAP["AddressRepository.save"]
+N27CTRL --> N28SVC
+N28SVC --> N29MAP
+N30DB[("address [INSERT]")]
+N29MAP --> N30DB
+N31DB[("address [READ]")]
+N29MAP --> N31DB
+N32HTTP["PUT /api/addresses/{id}"]
+N33CTRL["AddressController"]
+N32HTTP --> N33CTRL
+N34SVC["AddressService.update"]
+N35MAP["AddressRepository.save"]
+N33CTRL --> N34SVC
+N34SVC --> N35MAP
+N36DB[("address [INSERT]")]
+N35MAP --> N36DB
+N37HTTP["DELETE /api/addresses/{id}"]
+N38CTRL["AddressController"]
+N37HTTP --> N38CTRL
+N39SVC["AddressService.delete"]
+N40MAP["AddressRepository.delete"]
+N38CTRL --> N39SVC
+N39SVC --> N40MAP
+N41DB[("address [DELETE]")]
+N40MAP --> N41DB
+end
+
+subgraph SG_AdminController["AdminController  (20 个接口)"]
+N84HTTP["GET /api/admin/users"]
+N85CTRL["AdminController"]
+N84HTTP --> N85CTRL
+N86SVC["UserService.listUsers"]
+N87MAP["SysUserRepository.findByUsernameContainingIgnoreCaseOrNicknameContainingIgnoreCase"]
+N85CTRL --> N86SVC
+N86SVC --> N87MAP
+N88DB[("sys_user [READ]")]
+N87MAP --> N88DB
+N89HTTP["PUT /api/admin/users/{id}/role"]
+N90CTRL["AdminController"]
+N89HTTP --> N90CTRL
+N91SVC["UserService.updateRole"]
+N92MAP["SysUserRepository.save"]
+N90CTRL --> N91SVC
+N91SVC --> N92MAP
+N93DB[("sys_user [INSERT]")]
+N92MAP --> N93DB
+N94HTTP["POST /api/admin/products"]
+N95CTRL["AdminController"]
+N94HTTP --> N95CTRL
+N96SVC["ProductService.create"]
+N97MAP["ProductRepository.save"]
+N95CTRL --> N96SVC
+N96SVC --> N97MAP
+N98DB[("product [INSERT]")]
+N97MAP --> N98DB
+N99HTTP["PUT /api/admin/products/{id}"]
+N100CTRL["AdminController"]
+N99HTTP --> N100CTRL
+N101SVC["ProductService.update"]
+N102MAP["ProductRepository.save"]
+N100CTRL --> N101SVC
+N101SVC --> N102MAP
+N103DB[("product [INSERT]")]
+N102MAP --> N103DB
+N104HTTP["DELETE /api/admin/products/{id}"]
+N105CTRL["AdminController"]
+N104HTTP --> N105CTRL
+N106SVC["ProductService.delete"]
+N107MAP["ProductRepository.delete"]
+N105CTRL --> N106SVC
+N106SVC --> N107MAP
+N108DB[("product [DELETE]")]
+N107MAP --> N108DB
+N109HTTP["GET /api/admin/orders"]
+N110CTRL["AdminController"]
+N109HTTP --> N110CTRL
+N111SVC["OrderService.listAll"]
+N112MAP["OrderRepository.findByStatus"]
+N110CTRL --> N111SVC
+N111SVC --> N112MAP
+N113DB[("orders [READ]")]
+N112MAP --> N113DB
+N114HTTP["GET /api/admin/refunds"]
+N115CTRL["AdminController"]
+N114HTTP --> N115CTRL
+N116SVC["RefundService.listAll"]
+N117MAP["RefundRepository.findByStatus"]
+N115CTRL --> N116SVC
+N116SVC --> N117MAP
+N118DB[("refunds [READ]")]
+N117MAP --> N118DB
+N119HTTP["POST /api/admin/refunds/{id}/review"]
+N120CTRL["AdminController"]
+N119HTTP --> N120CTRL
+N121SVC["RefundService.review"]
+N122MAP["RefundRepository.save"]
+N120CTRL --> N121SVC
+N121SVC --> N122MAP
+N123DB[("refunds [INSERT]")]
+N122MAP --> N123DB
+N124DB[("refunds [READ]")]
+N122MAP --> N124DB
+N125HTTP["GET /api/admin/stats"]
+N126CTRL["AdminController"]
+N125HTTP --> N126CTRL
+N127SVC["StatsService.stats"]
+N128MAP["SysUserRepository.count"]
+N129MAP["ProductRepository.count"]
+N130MAP["OrderRepository.count"]
+N126CTRL --> N127SVC
+N127SVC --> N128MAP
+N128MAP --> N129MAP
+N129MAP --> N130MAP
+N131DB[("sys_user [READ]")]
+N130MAP --> N131DB
+N132DB[("product [READ]")]
+N130MAP --> N132DB
+N133DB[("orders [READ]")]
+N130MAP --> N133DB
+N134HTTP["DELETE /api/admin/cache"]
+N135CTRL["AdminController"]
+N134HTTP --> N135CTRL
+N136STATIC[/静态方法/第三方 API/]
+N135CTRL -.-> N136STATIC
+N137HTTP["GET /api/admin/users"]
+N138CTRL["AdminController"]
+N137HTTP --> N138CTRL
+N139SVC["UserService.listUsers"]
+N140MAP["SysUserRepository.findByUsernameContainingIgnoreCaseOrNicknameContainingIgnoreCase"]
+N138CTRL --> N139SVC
+N139SVC --> N140MAP
+N141DB[("sys_user [READ]")]
+N140MAP --> N141DB
+N142HTTP["PUT /api/admin/users/{id}/role"]
+N143CTRL["AdminController"]
+N142HTTP --> N143CTRL
+N144SVC["UserService.updateRole"]
+N145MAP["SysUserRepository.save"]
+N143CTRL --> N144SVC
+N144SVC --> N145MAP
+N146DB[("sys_user [INSERT]")]
+N145MAP --> N146DB
+N147HTTP["POST /api/admin/products"]
+N148CTRL["AdminController"]
+N147HTTP --> N148CTRL
+N149SVC["ProductService.create"]
+N150MAP["ProductRepository.save"]
+N148CTRL --> N149SVC
+N149SVC --> N150MAP
+N151DB[("product [INSERT]")]
+N150MAP --> N151DB
+N152HTTP["PUT /api/admin/products/{id}"]
+N153CTRL["AdminController"]
+N152HTTP --> N153CTRL
+N154SVC["ProductService.update"]
+N155MAP["ProductRepository.save"]
+N153CTRL --> N154SVC
+N154SVC --> N155MAP
+N156DB[("product [INSERT]")]
+N155MAP --> N156DB
+N157HTTP["DELETE /api/admin/products/{id}"]
+N158CTRL["AdminController"]
+N157HTTP --> N158CTRL
+N159SVC["ProductService.delete"]
+N160MAP["ProductRepository.delete"]
+N158CTRL --> N159SVC
+N159SVC --> N160MAP
+N161DB[("product [DELETE]")]
+N160MAP --> N161DB
+N162HTTP["GET /api/admin/orders"]
+N163CTRL["AdminController"]
+N162HTTP --> N163CTRL
+N164SVC["OrderService.listAll"]
+N165MAP["OrderRepository.findByStatus"]
+N163CTRL --> N164SVC
+N164SVC --> N165MAP
+N166DB[("orders [READ]")]
+N165MAP --> N166DB
+N167HTTP["GET /api/admin/refunds"]
+N168CTRL["AdminController"]
+N167HTTP --> N168CTRL
+N169SVC["RefundService.listAll"]
+N170MAP["RefundRepository.findByStatus"]
+N168CTRL --> N169SVC
+N169SVC --> N170MAP
+N171DB[("refunds [READ]")]
+N170MAP --> N171DB
+N172HTTP["POST /api/admin/refunds/{id}/review"]
+N173CTRL["AdminController"]
+N172HTTP --> N173CTRL
+N174SVC["RefundService.review"]
+N175MAP["RefundRepository.save"]
+N173CTRL --> N174SVC
+N174SVC --> N175MAP
+N176DB[("refunds [INSERT]")]
+N175MAP --> N176DB
+N177DB[("refunds [READ]")]
+N175MAP --> N177DB
+N178HTTP["GET /api/admin/stats"]
+N179CTRL["AdminController"]
+N178HTTP --> N179CTRL
+N180SVC["StatsService.stats"]
+N181MAP["SysUserRepository.count"]
+N182MAP["ProductRepository.count"]
+N183MAP["OrderRepository.count"]
+N179CTRL --> N180SVC
+N180SVC --> N181MAP
+N181MAP --> N182MAP
+N182MAP --> N183MAP
+N184DB[("sys_user [READ]")]
+N183MAP --> N184DB
+N185DB[("product [READ]")]
+N183MAP --> N185DB
+N186DB[("orders [READ]")]
+N183MAP --> N186DB
+N187HTTP["DELETE /api/admin/cache"]
+N188CTRL["AdminController"]
+N187HTTP --> N188CTRL
+N189STATIC[/静态方法/第三方 API/]
+N188CTRL -.-> N189STATIC
+end
+
+subgraph SG_AuthController["AuthController  (8 个接口)"]
+N296HTTP["POST /api/auth/register"]
+N297CTRL["AuthController"]
+N296HTTP --> N297CTRL
+N298SVC["AuthService.register"]
+N299MAP["SysUserRepository.save"]
+N297CTRL --> N298SVC
+N298SVC --> N299MAP
+N300DB[("sys_user [INSERT]")]
+N299MAP --> N300DB
+N301DB[("sys_user [READ]")]
+N299MAP --> N301DB
+N302HTTP["POST /api/auth/login"]
+N303CTRL["AuthController"]
+N302HTTP --> N303CTRL
+N304SVC["AuthService.login"]
+N305MAP["SysUserRepository.findByUsername"]
+N303CTRL --> N304SVC
+N304SVC --> N305MAP
+N306DB[("sys_user [READ]")]
+N305MAP --> N306DB
+N307HTTP["POST /api/auth/refresh"]
+N308CTRL["AuthController"]
+N307HTTP --> N308CTRL
+N309SVC["AuthService.refresh"]
+N310MAP["SysUserRepository.findById"]
+N308CTRL --> N309SVC
+N309SVC --> N310MAP
+N311DB[("sys_user [READ]")]
+N310MAP --> N311DB
+N312HTTP["POST /api/auth/logout"]
+N313CTRL["AuthController"]
+N312HTTP --> N313CTRL
+N314STATIC[/静态方法/第三方 API/]
+N313CTRL -.-> N314STATIC
+N315HTTP["POST /api/auth/register"]
+N316CTRL["AuthController"]
+N315HTTP --> N316CTRL
+N317SVC["AuthService.register"]
+N318MAP["SysUserRepository.save"]
+N316CTRL --> N317SVC
+N317SVC --> N318MAP
+N319DB[("sys_user [INSERT]")]
+N318MAP --> N319DB
+N320DB[("sys_user [READ]")]
+N318MAP --> N320DB
+N321HTTP["POST /api/auth/login"]
+N322CTRL["AuthController"]
+N321HTTP --> N322CTRL
+N323SVC["AuthService.login"]
+N324MAP["SysUserRepository.findByUsername"]
+N322CTRL --> N323SVC
+N323SVC --> N324MAP
+N325DB[("sys_user [READ]")]
+N324MAP --> N325DB
+N326HTTP["POST /api/auth/refresh"]
+N327CTRL["AuthController"]
+N326HTTP --> N327CTRL
+N328SVC["AuthService.refresh"]
+N329MAP["SysUserRepository.findById"]
+N327CTRL --> N328SVC
+N328SVC --> N329MAP
+N330DB[("sys_user [READ]")]
+N329MAP --> N330DB
+N331HTTP["POST /api/auth/logout"]
+N332CTRL["AuthController"]
+N331HTTP --> N332CTRL
+N333STATIC[/静态方法/第三方 API/]
+N332CTRL -.-> N333STATIC
+end
+
+subgraph SG_CouponController["CouponController  (6 个接口)"]
+N372HTTP["GET /api/coupons"]
+N373CTRL["CouponController"]
+N372HTTP --> N373CTRL
+N374SVC["CouponService.listAvailable"]
+N375MAP["CouponRepository.findClaimable"]
+N373CTRL --> N374SVC
+N374SVC --> N375MAP
+N376DB[("coupon [READ]")]
+N375MAP --> N376DB
+N377HTTP["POST /api/coupons/{id}/claim"]
+N378CTRL["CouponController"]
+N377HTTP --> N378CTRL
+N379SVC["CouponService.claim"]
+N380MAP["UserCouponRepository.save"]
+N381MAP["CouponRepository.findById"]
+N378CTRL --> N379SVC
+N379SVC --> N380MAP
+N380MAP --> N381MAP
+N382DB[("user_coupon [INSERT]")]
+N381MAP --> N382DB
+N383DB[("user_coupon [READ]")]
+N381MAP --> N383DB
+N384DB[("coupon [READ]")]
+N381MAP --> N384DB
+N385HTTP["GET /api/coupons/mine"]
+N386CTRL["CouponController"]
+N385HTTP --> N386CTRL
+N387SVC["CouponService.listMine"]
+N388MAP["UserCouponRepository.findByUserIdOrderByIdDesc"]
+N389MAP["CouponRepository.findById"]
+N386CTRL --> N387SVC
+N387SVC --> N388MAP
+N388MAP --> N389MAP
+N390DB[("user_coupon [READ]")]
+N389MAP --> N390DB
+N391DB[("coupon [READ]")]
+N389MAP --> N391DB
+N392HTTP["GET /api/coupons"]
+N393CTRL["CouponController"]
+N392HTTP --> N393CTRL
+N394SVC["CouponService.listAvailable"]
+N395MAP["CouponRepository.findClaimable"]
+N393CTRL --> N394SVC
+N394SVC --> N395MAP
+N396DB[("coupon [READ]")]
+N395MAP --> N396DB
+N397HTTP["POST /api/coupons/{id}/claim"]
+N398CTRL["CouponController"]
+N397HTTP --> N398CTRL
+N399SVC["CouponService.claim"]
+N400MAP["UserCouponRepository.save"]
+N401MAP["CouponRepository.findById"]
+N398CTRL --> N399SVC
+N399SVC --> N400MAP
+N400MAP --> N401MAP
+N402DB[("user_coupon [INSERT]")]
+N401MAP --> N402DB
+N403DB[("user_coupon [READ]")]
+N401MAP --> N403DB
+N404DB[("coupon [READ]")]
+N401MAP --> N404DB
+N405HTTP["GET /api/coupons/mine"]
+N406CTRL["CouponController"]
+N405HTTP --> N406CTRL
+N407SVC["CouponService.listMine"]
+N408MAP["UserCouponRepository.findByUserIdOrderByIdDesc"]
+N409MAP["CouponRepository.findById"]
+N406CTRL --> N407SVC
+N407SVC --> N408MAP
+N408MAP --> N409MAP
+N410DB[("user_coupon [READ]")]
+N409MAP --> N410DB
+N411DB[("coupon [READ]")]
+N409MAP --> N411DB
+end
+
+subgraph SG_FileController["FileController  (4 个接口)"]
+N452HTTP["POST /api/files/upload"]
+N453CTRL["FileController"]
+N452HTTP --> N453CTRL
+N454STATIC[/静态方法/第三方 API/]
+N453CTRL -.-> N454STATIC
+N455HTTP["GET /api/files/{filename:.+}"]
+N456CTRL["FileController"]
+N455HTTP --> N456CTRL
+N457DB[("files [READ]")]
+N456CTRL -.->|推断| N457DB
+N458HTTP["POST /api/files/upload"]
+N459CTRL["FileController"]
+N458HTTP --> N459CTRL
+N460STATIC[/静态方法/第三方 API/]
+N459CTRL -.-> N460STATIC
+N461HTTP["GET /api/files/{filename:.+}"]
+N462CTRL["FileController"]
+N461HTTP --> N462CTRL
+N463DB[("files [READ]")]
+N462CTRL -.->|推断| N463DB
+end
+
+subgraph SG_OrderController["OrderController  (10 个接口)"]
+N476HTTP["POST /api/orders"]
+N477CTRL["OrderController"]
+N476HTTP --> N477CTRL
+N478SVC["OrderService.create"]
+N479MAP["OrderRepository.save"]
+N480MAP["OrderItemRepository.saveAll"]
+N477CTRL --> N478SVC
+N478SVC --> N479MAP
+N479MAP --> N480MAP
+N481DB[("orders [INSERT]")]
+N480MAP --> N481DB
+N482DB[("order_item [INSERT]")]
+N480MAP --> N482DB
+N483DB[("orders [READ]")]
+N480MAP --> N483DB
+N484HTTP["GET /api/orders/mine"]
+N485CTRL["OrderController"]
+N484HTTP --> N485CTRL
+N486SVC["OrderService.listMine"]
+N487MAP["OrderRepository.findByUserIdAndStatus"]
+N485CTRL --> N486SVC
+N486SVC --> N487MAP
+N488DB[("orders [READ]")]
+N487MAP --> N488DB
+N489HTTP["GET /api/orders/{id}"]
+N490CTRL["OrderController"]
+N489HTTP --> N490CTRL
+N491SVC["OrderService.getAccessible"]
+N492MAP["OrderRepository.findById"]
+N490CTRL --> N491SVC
+N491SVC --> N492MAP
+N493DB[("orders [READ]")]
+N492MAP --> N493DB
+N494HTTP["POST /api/orders/{id}/pay"]
+N495CTRL["OrderController"]
+N494HTTP --> N495CTRL
+N496SVC["OrderService.pay"]
+N497MAP["OrderRepository.save"]
+N495CTRL --> N496SVC
+N496SVC --> N497MAP
+N498DB[("orders [INSERT]")]
+N497MAP --> N498DB
+N499HTTP["POST /api/orders/{id}/cancel"]
+N500CTRL["OrderController"]
+N499HTTP --> N500CTRL
+N501SVC["OrderService.cancel"]
+N502MAP["OrderRepository.save"]
+N503MAP["OrderItemRepository.findByOrderId"]
+N500CTRL --> N501SVC
+N501SVC --> N502MAP
+N502MAP --> N503MAP
+N504DB[("orders [INSERT]")]
+N503MAP --> N504DB
+N505DB[("order_item [READ]")]
+N503MAP --> N505DB
+N506HTTP["POST /api/orders"]
+N507CTRL["OrderController"]
+N506HTTP --> N507CTRL
+N508SVC["OrderService.create"]
+N509MAP["OrderRepository.save"]
+N510MAP["OrderItemRepository.saveAll"]
+N507CTRL --> N508SVC
+N508SVC --> N509MAP
+N509MAP --> N510MAP
+N511DB[("orders [INSERT]")]
+N510MAP --> N511DB
+N512DB[("order_item [INSERT]")]
+N510MAP --> N512DB
+N513DB[("orders [READ]")]
+N510MAP --> N513DB
+N514HTTP["GET /api/orders/mine"]
+N515CTRL["OrderController"]
+N514HTTP --> N515CTRL
+N516SVC["OrderService.listMine"]
+N517MAP["OrderRepository.findByUserIdAndStatus"]
+N515CTRL --> N516SVC
+N516SVC --> N517MAP
+N518DB[("orders [READ]")]
+N517MAP --> N518DB
+N519HTTP["GET /api/orders/{id}"]
+N520CTRL["OrderController"]
+N519HTTP --> N520CTRL
+N521SVC["OrderService.getAccessible"]
+N522MAP["OrderRepository.findById"]
+N520CTRL --> N521SVC
+N521SVC --> N522MAP
+N523DB[("orders [READ]")]
+N522MAP --> N523DB
+N524HTTP["POST /api/orders/{id}/pay"]
+N525CTRL["OrderController"]
+N524HTTP --> N525CTRL
+N526SVC["OrderService.pay"]
+N527MAP["OrderRepository.save"]
+N525CTRL --> N526SVC
+N526SVC --> N527MAP
+N528DB[("orders [INSERT]")]
+N527MAP --> N528DB
+N529HTTP["POST /api/orders/{id}/cancel"]
+N530CTRL["OrderController"]
+N529HTTP --> N530CTRL
+N531SVC["OrderService.cancel"]
+N532MAP["OrderRepository.save"]
+N533MAP["OrderItemRepository.findByOrderId"]
+N530CTRL --> N531SVC
+N531SVC --> N532MAP
+N532MAP --> N533MAP
+N534DB[("orders [INSERT]")]
+N533MAP --> N534DB
+N535DB[("order_item [READ]")]
+N533MAP --> N535DB
+end
+
+subgraph SG_PublicController["PublicController  (6 个接口)"]
+N596HTTP["GET /api/public/ping"]
+N597CTRL["PublicController"]
+N596HTTP --> N597CTRL
+N598DB[("pings [READ]")]
+N597CTRL -.->|推断| N598DB
+N599HTTP["GET /api/public/products"]
+N600CTRL["PublicController"]
+N599HTTP --> N600CTRL
+N601SVC["ProductService.listPublic"]
+N602MAP["ProductRepository.findByStatusAndNameContainingIgnoreCase"]
+N600CTRL --> N601SVC
+N601SVC --> N602MAP
+N603DB[("product [READ]")]
+N602MAP --> N603DB
+N604HTTP["GET /api/public/products/{id}"]
+N605CTRL["PublicController"]
+N604HTTP --> N605CTRL
+N606DB[("products [READ]")]
+N605CTRL -.->|推断| N606DB
+N607HTTP["GET /api/public/ping"]
+N608CTRL["PublicController"]
+N607HTTP --> N608CTRL
+N609DB[("pings [READ]")]
+N608CTRL -.->|推断| N609DB
+N610HTTP["GET /api/public/products"]
+N611CTRL["PublicController"]
+N610HTTP --> N611CTRL
+N612SVC["ProductService.listPublic"]
+N613MAP["ProductRepository.findByStatusAndNameContainingIgnoreCase"]
+N611CTRL --> N612SVC
+N612SVC --> N613MAP
+N614DB[("product [READ]")]
+N613MAP --> N614DB
+N615HTTP["GET /api/public/products/{id}"]
+N616CTRL["PublicController"]
+N615HTTP --> N616CTRL
+N617DB[("products [READ]")]
+N616CTRL -.->|推断| N617DB
+end
+
+subgraph SG_RefundController["RefundController  (6 个接口)"]
+N640HTTP["POST /api/refunds"]
+N641CTRL["RefundController"]
+N640HTTP --> N641CTRL
+N642SVC["RefundService.apply"]
+N643MAP["RefundRepository.save"]
+N644MAP["OrderRepository.findById"]
+N641CTRL --> N642SVC
+N642SVC --> N643MAP
+N643MAP --> N644MAP
+N645DB[("refunds [INSERT]")]
+N644MAP --> N645DB
+N646DB[("refunds [READ]")]
+N644MAP --> N646DB
+N647DB[("orders [READ]")]
+N644MAP --> N647DB
+N648HTTP["GET /api/refunds/mine"]
+N649CTRL["RefundController"]
+N648HTTP --> N649CTRL
+N650SVC["RefundService.listMine"]
+N651MAP["RefundRepository.findByUserId"]
+N649CTRL --> N650SVC
+N650SVC --> N651MAP
+N652DB[("refunds [READ]")]
+N651MAP --> N652DB
+N653HTTP["GET /api/refunds/{id}"]
+N654CTRL["RefundController"]
+N653HTTP --> N654CTRL
+N655SVC["RefundService.getAccessible"]
+N656MAP["RefundRepository.findById"]
+N654CTRL --> N655SVC
+N655SVC --> N656MAP
+N657DB[("refunds [READ]")]
+N656MAP --> N657DB
+N658HTTP["POST /api/refunds"]
+N659CTRL["RefundController"]
+N658HTTP --> N659CTRL
+N660SVC["RefundService.apply"]
+N661MAP["RefundRepository.save"]
+N662MAP["OrderRepository.findById"]
+N659CTRL --> N660SVC
+N660SVC --> N661MAP
+N661MAP --> N662MAP
+N663DB[("refunds [INSERT]")]
+N662MAP --> N663DB
+N664DB[("refunds [READ]")]
+N662MAP --> N664DB
+N665DB[("orders [READ]")]
+N662MAP --> N665DB
+N666HTTP["GET /api/refunds/mine"]
+N667CTRL["RefundController"]
+N666HTTP --> N667CTRL
+N668SVC["RefundService.listMine"]
+N669MAP["RefundRepository.findByUserId"]
+N667CTRL --> N668SVC
+N668SVC --> N669MAP
+N670DB[("refunds [READ]")]
+N669MAP --> N670DB
+N671HTTP["GET /api/refunds/{id}"]
+N672CTRL["RefundController"]
+N671HTTP --> N672CTRL
+N673SVC["RefundService.getAccessible"]
+N674MAP["RefundRepository.findById"]
+N672CTRL --> N673SVC
+N673SVC --> N674MAP
+N675DB[("refunds [READ]")]
+N674MAP --> N675DB
+end
+
+subgraph SG_UserController["UserController  (6 个接口)"]
+N712HTTP["GET /api/users/me"]
+N713CTRL["UserController"]
+N712HTTP --> N713CTRL
+N714DB[("mes [READ]")]
+N713CTRL -.->|推断| N714DB
+N715HTTP["PUT /api/users/me"]
+N716CTRL["UserController"]
+N715HTTP --> N716CTRL
+N717SVC["UserService.updateProfile"]
+N718MAP["SysUserRepository.save"]
+N716CTRL --> N717SVC
+N717SVC --> N718MAP
+N719DB[("sys_user [INSERT]")]
+N718MAP --> N719DB
+N720HTTP["GET /api/users/{id}"]
+N721CTRL["UserController"]
+N720HTTP --> N721CTRL
+N722DB[("users [READ]")]
+N721CTRL -.->|推断| N722DB
+N723HTTP["GET /api/users/me"]
+N724CTRL["UserController"]
+N723HTTP --> N724CTRL
+N725DB[("mes [READ]")]
+N724CTRL -.->|推断| N725DB
+N726HTTP["PUT /api/users/me"]
+N727CTRL["UserController"]
+N726HTTP --> N727CTRL
+N728SVC["UserService.updateProfile"]
+N729MAP["SysUserRepository.save"]
+N727CTRL --> N728SVC
+N728SVC --> N729MAP
+N730DB[("sys_user [INSERT]")]
+N729MAP --> N730DB
+N731HTTP["GET /api/users/{id}"]
+N732CTRL["UserController"]
+N731HTTP --> N732CTRL
+N733DB[("users [READ]")]
+N732CTRL -.->|推断| N733DB
+end
+

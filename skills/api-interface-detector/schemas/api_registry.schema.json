@@ -1,0 +1,330 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "api_registry.schema.json",
+  "title": "API Registry Schema v4",
+  "description": "api-interface-detector 产出的 api_registry.json 机器可读知识库。v4 新增 Evidence Contract 四色、负向场景规则、调用图传递影响。",
+  "type": "object",
+  "required": ["project", "interfaces", "tables", "auth"],
+  "properties": {
+    "input_audit": {
+      "type": "object",
+      "description": "Evidence Contract Step 0 六类输入审计结果",
+      "properties": {
+        "known":   { "type": "integer", "default": 0 },
+        "missing": { "type": "integer", "default": 0 },
+        "conflicting": { "type": "integer", "default": 0 },
+        "stale":   { "type": "integer", "default": 0 },
+        "out_of_scope": { "type": "integer", "default": 0 },
+        "assumptions": { "type": "integer", "default": 0 },
+        "notes":   { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "doubts": {
+      "type": "array",
+      "description": "checklists/doubtful-points.md 识别的存疑点清单。供下游人工或半自动复核。",
+      "items": {
+        "type": "object",
+        "required": ["type", "description", "severity"],
+        "properties": {
+          "type": { "type": "string" },
+          "description": { "type": "string" },
+          "severity": { "type": "string", "enum": ["low", "medium", "high"] },
+          "affected_interfaces": { "type": "array", "items": { "type": "string" } },
+          "suggestion": { "type": "string" },
+          "evidence_kind": {
+            "type": "string",
+            "enum": ["fact", "inference", "plan", "execution"],
+            "default": "inference"
+          }
+        }
+      }
+    },
+    "project": {
+      "type": "object",
+      "required": ["path", "db_type", "port", "total_interfaces"],
+      "properties": {
+        "path": { "type": "string" },
+        "db_type": { "type": "string", "enum": ["MySQL", "PostgreSQL", "SQLite", "Oracle", "SQLServer", "Other"] },
+        "db_name": { "type": "string" },
+        "port": { "type": "integer" },
+        "spring_boot_version": { "type": "string" },
+        "total_interfaces": { "type": "integer" },
+        "async_interfaces": { "type": "integer", "default": 0 },
+        "permit_all_patterns": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "interfaces": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "controller", "method", "path", "auth_required", "async", "request", "response"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^(GET|POST|PUT|DELETE|PATCH) /" },
+          "controller": { "type": "string" },
+          "method": { "type": "string", "enum": ["GET", "POST", "PUT", "DELETE", "PATCH"] },
+          "path": { "type": "string" },
+          "full_path": { "type": "string" },
+          "line": { "type": "string" },
+          "description": { "type": "string" },
+          "auth_required": { "type": "boolean" },
+          "async": { "type": "boolean" },
+          "location": { "type": "string" },
+          "request": {
+            "type": "object",
+            "properties": {
+              "body_type": { "type": "string" },
+              "body_is_dto": { "type": "boolean" },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name", "type"],
+                  "properties": {
+                    "name": { "type": "string" },
+                    "type": { "type": "string" },
+                    "required": { "type": "boolean", "default": false },
+                    "source": { "type": "string" },
+                    "default_value": {}
+                  }
+                }
+              },
+              "path_params": {
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    { "type": "string" },
+                    {
+                      "type": "object",
+                      "required": ["name"],
+                      "properties": {
+                        "name": { "type": "string" },
+                        "type": { "type": "string" },
+                        "required": { "type": "boolean", "default": false },
+                        "source": { "type": "string" },
+                        "default_value": {}
+                      }
+                    }
+                  ]
+                }
+              },
+              "query_params": {
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    { "type": "string" },
+                    {
+                      "type": "object",
+                      "required": ["name"],
+                      "properties": {
+                        "name": { "type": "string" },
+                        "type": { "type": "string" },
+                        "required": { "type": "boolean", "default": false },
+                        "source": { "type": "string" },
+                        "default_value": {}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "response": {
+            "type": "object",
+            "properties": {
+              "primary_type": { "type": "string" },
+              "status_codes": { "type": "array", "items": { "type": "integer" } },
+              "body_fields": { "type": "array", "items": { "type": "string" } },
+              "body_type_fixed": { "type": "boolean" }
+            }
+          },
+          "db": {
+            "type": "object",
+            "properties": {
+              "tables_touched": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["table", "operation"],
+                  "properties": {
+                    "table": { "type": "string" },
+                    "operation": { "type": "string", "enum": ["INSERT", "READ", "UPDATE", "DELETE"] },
+                    "via": { "type": "string" },
+                    "fields": { "type": "array", "items": { "type": "string" } }
+                  }
+                }
+              }
+            }
+          },
+          "exceptions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": { "type": "string" },
+                "http_code": { "type": "integer" },
+                "scenario": { "type": "string" },
+                "evidence_kind": {
+                  "type": "string",
+                  "enum": ["fact", "inference", "plan", "execution"],
+                  "default": "fact"
+                }
+              }
+            }
+          },
+          "negative_scenarios": {
+            "type": "array",
+            "description": "v4 新增：按 patterns/api-negative-scenarios.md 规则匹配的负向场景",
+            "items": {
+              "type": "object",
+              "properties": {
+                "rule": { "type": "string", "pattern": "^N[1-8]_[0-9]+$" },
+                "description": { "type": "string" },
+                "param_override": { "type": "object" },
+                "method_override": { "type": "string" },
+                "expected_status": { "type": "integer" },
+                "evidence": { "type": "string" },
+                "evidence_kind": {
+                  "type": "string",
+                  "enum": ["fact", "inference", "plan", "execution"],
+                  "default": "inference"
+                }
+              }
+            }
+          },
+          "evidence_kind": {
+            "type": "string",
+            "enum": ["fact", "inference", "plan", "execution"],
+            "default": "fact"
+          },
+          "source": {
+            "type": "string",
+            "description": "v5 新增：人工确认业务知识来源标记。人工确认优先级高于源码推断，且不改写静态先验 confidence。",
+            "enum": ["human_confirmed", "inference", "fact", "wilson", "execution"]
+          },
+          "human_confirmations": {
+            "type": "array",
+            "description": "v5 新增：该接口被人工确认覆盖的记录清单",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": { "type": "string" },
+                "field": { "type": "string" },
+                "claim": { "type": "string" },
+                "by": { "type": "string" },
+                "reason": { "type": "string" },
+                "timestamp": { "type": "string" }
+              }
+            }
+          },
+          "knowledge_conflicts": {
+            "type": "array",
+            "description": "v5 新增：人工确认与源码推断并存（存疑）标注，未静默丢弃源码事实",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": { "type": "string" },
+                "note": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "tables": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "entity", "columns"],
+        "properties": {
+          "name": { "type": "string" },
+          "entity": { "type": "string" },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "type"],
+              "properties": {
+                "name": { "type": "string" },
+                "type": { "type": "string" },
+                "pk": { "type": "boolean", "default": false },
+                "nullable": { "type": "boolean", "default": true },
+                "unique": { "type": "boolean", "default": false },
+                "fk_from": { "type": "string" }
+              }
+            }
+          },
+          "referenced_by": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "properties": {
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "pattern": { "type": "string" },
+              "action": { "type": "string", "enum": ["permitAll", "authenticated", "hasRole", "hasAuthority"] },
+              "reason": { "type": "string" }
+            }
+          }
+        },
+        "jwt_header": { "type": "string", "default": "Authorization" },
+        "jwt_prefix": { "type": "string", "default": "Bearer " },
+        "secret_source": { "type": "string" },
+        "expiration_ms": { "type": "integer" }
+      }
+    },
+    "cross_table_deps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "from": { "type": "string" },
+          "to": { "type": "string" },
+          "type": { "type": "string", "enum": ["FK", "JOIN", "semantic"] }
+        }
+      }
+    },
+    "param_flows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "object",
+            "properties": {
+              "api": { "type": "string" },
+              "field": { "type": "string" }
+            }
+          },
+          "to": {
+            "type": "object",
+            "properties": {
+              "api": { "type": "string" },
+              "param": { "type": "string" }
+            }
+          },
+          "transform": { "type": "string" }
+        }
+      }
+    },
+    "auth_flow": {
+      "type": "object",
+      "properties": {
+        "register_endpoint": { "type": "string" },
+        "login_endpoint": { "type": "string" },
+        "token_in_response": { "type": "string" },
+        "token_header": { "type": "string" },
+        "token_prefix": { "type": "string" },
+        "protected_patterns": { "type": "array", "items": { "type": "string" } },
+        "default_credentials_template": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    }
+  }
+}

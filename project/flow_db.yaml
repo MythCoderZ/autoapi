@@ -1,0 +1,14 @@
+version: 1
+# 只读数据解析配置（可选）。无 DSN / 驱动缺失时整层跳过并静默降级。
+# 启动 MySQL：docker compose -f project/docker-compose.yml up -d
+# 以 mysql profile 启动被测应用：
+#   java -jar project/mid-test-app/target/mid-test-app-1.0.0.jar \
+#        --spring.profiles.active=mysql --server.port=8081
+dsn: mysql://midtest:midtest@127.0.0.1:3307/midtest
+# 路径参数无上游生产者时，用接口自身写/读表的主键取一条现存值
+path_param_pk: id
+templates:
+  # 优惠券领取：从可领取优惠券中取一条可用 ID（只读、限行）
+  couponId:
+    sql: "SELECT id FROM coupon WHERE status = 'AVAILABLE' ORDER BY id LIMIT :limit"
+    params: {limit: 20}

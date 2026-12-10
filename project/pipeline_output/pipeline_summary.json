@@ -1,0 +1,25 @@
+{
+  "pipeline_mode": "full",
+  "runner_mode": "engine",
+  "finished_at": "2026-11-20T06:12:41.529873+00:00",
+  "stages": {
+    "detector": {
+      "ok": true
+    },
+    "analyzer": {
+      "ok": true
+    },
+    "modeler": {
+      "ok": true
+    },
+    "neg_modeler": {
+      "ok": true
+    },
+    "runner": {
+      "ok": true,
+      "execution_report.json": "F:\\project\\UI\\mid\\API\\project\\pipeline_output\\engine\\execution_report.json",
+      "coverage_report.json": "F:\\project\\UI\\mid\\API\\project\\pipeline_output\\engine\\coverage_report.json"
+    }
+  },
+  "output_dir": "F:\\project\\UI\\mid\\API\\project\\pipeline_output"
+}

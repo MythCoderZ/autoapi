@@ -1,0 +1,102 @@
+scenario_id: pairwise_PublicController_get_b4ae7a58
+description: 单接口成对覆盖 — GET /api/public/products/{id}
+priority: P1
+tags:
+- pairwise
+- GET
+- PublicController
+roles: []
+variables:
+- name: run_uuid
+  value: ''
+  strategy: uuid
+- name: test_username
+  value: test_${rand8}
+  strategy: literal
+- name: test_password
+  value: Test@1234
+  strategy: literal
+- name: id
+  value: 1
+  strategy: literal
+on_failure: continue
+setup:
+  db_cleanup_before: []
+teardown:
+  db_cleanup_after: []
+steps:
+- name: prep_register
+  method: POST
+  path: /api/auth/register
+  description: 前置注册测试账号（POST /api/auth/register）
+  _api_id: POST /api/auth/register
+  request:
+    headers:
+      Content-Type: application/json
+    body:
+      username: ${test_username}
+      password: ${test_password}
+      nickname: nick${rand4}
+      email: test${rand4}@example.com
+      phone: '13800138000'
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: in
+      expected:
+      - 0
+      - 40001
+      - 40002
+      - 40003
+      - 40005
+      - 40006
+      - 40007
+      - 40008
+      - 40009
+      - 40101
+      - 40301
+      - 40401
+      - 50000
+      message: $.code 应为成功(0)或已存在等业务拒绝码
+  on_failure: continue
+  evidence_kind: inference
+  tags:
+  - prep
+  - register
+- name: publiccontroller_get
+  method: GET
+  path: /api/public/products/${id}
+  description: PublicController - GET /api/public/products/{id}
+  _api_id: GET /api/public/products/{id}@PublicController:43
+  evidence_kind: fact
+  request:
+    headers:
+      Content-Type: application/json
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: in
+      expected:
+      - 0
+      - 40001
+      - 40002
+      - 40003
+      - 40005
+      - 40006
+      - 40007
+      - 40008
+      - 40009
+      - 40101
+      - 40301
+      - 40401
+      - 50000
+      message: $.code 应为成功(0)或合法业务拒绝码 [40001, 40002, 40003, 40005, 40006, 40007, 40008,
+        40009, 40101, 40301, 40401, 50000]
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段

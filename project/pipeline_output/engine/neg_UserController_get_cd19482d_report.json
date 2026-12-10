@@ -1,0 +1,285 @@
+{
+  "scenario_id": "neg_UserController_get_cd19482d",
+  "role": "default",
+  "evidence_kind": "execution",
+  "started_at": "2026-11-20T06:12:20.028510+00:00",
+  "base_url": "http://localhost:8080",
+  "priority": "P1",
+  "description": "负向场景 — GET /api/users/me (4 条 N1~N8 规则)",
+  "on_failure": "continue",
+  "evidence_distribution": {
+    "fact": 0,
+    "inference": 4,
+    "plan": 0,
+    "missing": 0
+  },
+  "safety_warnings": [],
+  "steps": [
+    {
+      "name": "neg_N2_001_0",
+      "phase": "steps",
+      "api_id": "GET /api/users/me@UserController:31",
+      "method": "GET",
+      "path": "/api/users/me",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:20.028541+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 13.9
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 200 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 40101,
+          "expected": 0,
+          "details": "40101 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {},
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40101,\\\"msg\\\":\\\"未认证或 token 无效/过期\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:20.042578+00:00"
+    },
+    {
+      "name": "neg_N2_002_1",
+      "phase": "steps",
+      "api_id": "GET /api/users/me@UserController:31",
+      "method": "GET",
+      "path": "/api/users/me",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:20.042768+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 14.4
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 200 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 40101,
+          "expected": 0,
+          "details": "40101 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {},
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40101,\\\"msg\\\":\\\"未认证或 token 无效/过期\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:20.057319+00:00"
+    },
+    {
+      "name": "neg_N2_003_2",
+      "phase": "steps",
+      "api_id": "GET /api/users/me@UserController:31",
+      "method": "GET",
+      "path": "/api/users/me",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:20.057440+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 19.3
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 200,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 200 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 40101,
+          "expected": 0,
+          "details": "40101 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {},
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 200,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":40101,\\\"msg\\\":\\\"未认证或 token 无效/过期\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:20.076863+00:00"
+    },
+    {
+      "name": "neg_N8_001_3",
+      "phase": "steps",
+      "api_id": "GET /api/users/me@UserController:31",
+      "method": "POST",
+      "path": "/api/users/me",
+      "evidence_kind": "inference",
+      "started_at": "2026-11-20T06:12:20.077010+00:00",
+      "security_warnings": [],
+      "retry": {
+        "attempts": 1,
+        "total_ms": 11.2
+      },
+      "assertions": [
+        {
+          "type": "status_code",
+          "passed": true,
+          "actual": 500,
+          "expected": [
+            200,
+            400,
+            401,
+            403,
+            404,
+            405,
+            413,
+            415,
+            422,
+            500
+          ],
+          "details": "HTTP 500 in [200, 400, 401, 403, 404, 405, 413, 415, 422, 500]"
+        },
+        {
+          "type": "jsonpath",
+          "path": "$.code",
+          "operator": "ne",
+          "passed": true,
+          "actual": 50000,
+          "expected": 0,
+          "details": "50000 != 0",
+          "message": "业务错误码应不等于成功码 0（body_code 项目：HTTP 状态由全局异常处理器决定，以业务码判别拒绝）"
+        },
+        {
+          "type": "schema",
+          "passed": true,
+          "details": ""
+        }
+      ],
+      "extract_results": [],
+      "db_results": [],
+      "consumed_vars": {},
+      "status": "passed",
+      "evidence_state": "executed",
+      "http_response": {
+        "status_code": 500,
+        "content_type": "application/json;charset=UTF-8",
+        "body_truncated": "\"{\\\"code\\\":50000,\\\"msg\\\":\\\"未知异常\\\",\\\"data\\\":null}\""
+      },
+      "finished_at": "2026-11-20T06:12:20.261597+00:00"
+    }
+  ],
+  "setup": [],
+  "teardown": {
+    "db_cleanup_after": [],
+    "db_cleanup_results": []
+  },
+  "summary": {
+    "total": 4,
+    "passed": 4,
+    "failed": 0,
+    "skipped_plan": 0,
+    "total_ms": 58.8,
+    "prep_failed": false,
+    "cleanup_failed": false,
+    "skipped_dependency": 0,
+    "self_healed": 0
+  },
+  "final_status": "passed",
+  "prep": {
+    "strategy": "",
+    "steps": []
+  },
+  "cleanup": {
+    "strategy": "",
+    "steps": []
+  },
+  "finished_at": "2026-11-20T06:12:20.261669+00:00"
+}

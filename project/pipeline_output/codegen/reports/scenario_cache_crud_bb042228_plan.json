@@ -1,0 +1,30 @@
+{
+  "scenario_id": "scenario_cache_crud_bb042228",
+  "scenario_class": "ScenarioCacheCrudBb042228Test",
+  "scenario_source": "project\\pipeline_output\\modeler\\scenarios\\main\\scenario_cache_crud_bb042228.yaml",
+  "generated_at": "2026-11-18T00:12:33",
+  "source": "codegen",
+  "priority": "P0",
+  "steps": [
+    {
+      "phase": "main",
+      "index": 1,
+      "name": "prep_register",
+      "api_id": "POST /api/auth/register",
+      "method": "POST",
+      "path": "/api/auth/register",
+      "test_method": "test_prep_register",
+      "status": "PLANNED"
+    },
+    {
+      "phase": "main",
+      "index": 2,
+      "name": "admincontroller_delete",
+      "api_id": "DELETE /api/admin/cache@AdminController:96",
+      "method": "DELETE",
+      "path": "/api/admin/cache",
+      "test_method": "test_admincontroller_delete",
+      "status": "PLANNED"
+    }
+  ]
+}

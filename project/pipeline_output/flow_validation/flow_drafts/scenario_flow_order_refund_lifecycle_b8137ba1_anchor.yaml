@@ -1,0 +1,781 @@
+scenario_id: scenario_flow_order_refund_lifecycle_b8137ba1_anchor
+description: 下单-支付-申请退款-查询-审核-复查（flow 链，6 步） · 2 处 context 注入（锚点变体）
+priority: P0
+tags:
+- P0
+- flow
+- order_source:flow_chains.yaml
+roles:
+- name: default
+  auth:
+    strategy: auto_login
+    login_method: POST
+    login_path: /api/auth/login
+    login_body:
+      username: ${test_username}
+      password: ${test_password}
+    token_extract:
+      strategy: jsonpath
+      jsonpath: $.data.token
+    credentials:
+      username: ${test_username}
+      password: ${test_password}
+    token_header: Authorization
+    token_prefix: 'Bearer '
+    register_path: ''
+- name: admin
+  auth:
+    strategy: auto_login
+    login_method: POST
+    login_path: /api/auth/login
+    login_body:
+      username: admin
+      password: admin123
+    token_extract:
+      strategy: jsonpath
+      jsonpath: $.data.token
+    credentials:
+      username: admin
+      password: admin123
+    token_header: Authorization
+    token_prefix: 'Bearer '
+    register_path: ''
+variables:
+- name: run_uuid
+  value: ''
+  strategy: uuid
+- name: test_username
+  value: test_${rand8}
+  strategy: literal
+- name: test_password
+  value: Test@1234
+  strategy: literal
+- name: auto_token
+  value: ''
+  strategy: literal
+- name: _global_context
+  value: {}
+  strategy: context
+- name: flow_hdr_idempotencyKey_0
+  value: ''
+  strategy: uuid
+on_failure: abort
+setup:
+  db_cleanup_before: []
+teardown:
+  db_cleanup_after:
+  - DELETE FROM refunds WHERE id = ${ctx:POST /api/refunds@RefundController:35:data.id}
+  - DELETE FROM address WHERE id = ${ctx:POST /api/addresses@AddressController:39:data.id}
+  - DELETE FROM order_item WHERE order_id = ${ctx:POST /api/orders@OrderController:37:data.id}
+  - DELETE FROM product WHERE id = ${ctx:POST /api/admin/products@AdminController:72:data.id}
+  - DELETE FROM orders WHERE id = ${ctx:POST /api/orders@OrderController:37:data.id}
+steps:
+- name: prep_register
+  method: POST
+  path: /api/auth/register
+  description: 前置注册测试账号（POST /api/auth/register）
+  _api_id: POST /api/auth/register
+  request:
+    headers:
+      Content-Type: application/json
+    body:
+      username: ${test_username}
+      password: ${test_password}
+      nickname: nick${rand4}
+      email: test${rand4}@example.com
+      phone: '13800138000'
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: in
+      expected:
+      - 0
+      - 40001
+      - 40002
+      - 40003
+      - 40005
+      - 40006
+      - 40007
+      - 40008
+      - 40009
+      - 40010
+      - 40011
+      - 40101
+      - 40301
+      - 40401
+      - 50000
+      message: $.code 应为成功(0)或已存在等业务拒绝码
+  on_failure: continue
+  evidence_kind: inference
+  tags:
+  - prep
+  - register
+- name: prep_addressId
+  method: POST
+  path: /api/addresses
+  description: 前置创建资源（POST /api/addresses）
+  _api_id: POST /api/addresses@AddressController:39
+  evidence_kind: inference
+  request:
+    headers:
+      Content-Type: application/json
+    body:
+      receiver: test${rand4}
+      phone: '13800138000'
+      province: test${rand4}
+      city: test${rand4}
+      detail: test${rand4}
+  auth_ref: auto_token
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: eq
+      expected: 0
+      message: $.code 应为成功码 0
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段
+  db_asserts:
+  - table: address
+    operator: exists
+    where: null
+    confidence: 0.6
+    description: 验证 address 表已插入记录
+  tags:
+  - prep
+  - resource
+  on_failure: continue
+  produces_context:
+  - field: data.id
+    for_step: ordercontroller_post
+    for_param: addressId
+    transform: direct
+- name: prep_productId
+  method: POST
+  path: /api/admin/products
+  description: 前置创建资源（POST /api/admin/products）
+  _api_id: POST /api/admin/products@AdminController:72
+  evidence_kind: inference
+  request:
+    headers:
+      Content-Type: application/json
+    body:
+      name: 测试名称${rand4}
+      description: 测试描述
+      price: 1
+      stock: 1
+      status: ON_SALE
+  auth_ref: auto_token_admin
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: eq
+      expected: 0
+      message: $.code 应为成功码 0
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段
+  db_asserts:
+  - table: product
+    operator: exists
+    where: null
+    confidence: 0.6
+    description: 验证 product 表已插入记录
+  tags:
+  - prep
+  - resource
+  on_failure: continue
+  produces_context:
+  - field: data.id
+    for_step: ordercontroller_post
+    for_param: productId
+    transform: direct
+- name: ordercontroller_post
+  method: POST
+  path: /api/orders
+  description: OrderController - POST /api/orders
+  _api_id: POST /api/orders@OrderController:37
+  evidence_kind: fact
+  request:
+    headers:
+      Content-Type: application/json
+      Idempotency-Key: ${flow_hdr_idempotencyKey_0}
+    query: {}
+    body:
+      addressId: ${ctx:POST /api/addresses@AddressController:39:data.id}
+      items:
+      - productId: ${ctx:POST /api/admin/products@AdminController:72:data.id}
+        quantity: 1
+  auth_ref: auto_token
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: eq
+      expected: 0
+      message: $.code 应为成功码 0
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段
+  db_asserts:
+  - table: orders
+    operator: exists
+    where: null
+    confidence: 0.6
+    description: 验证 orders 表已插入记录
+  - table: order_item
+    operator: exists
+    where: null
+    confidence: 0.6
+    description: 验证 order_item 表已插入记录
+  param_bindings:
+  - target_key: header.Idempotency-Key
+    target_type: header
+    source_kind: code_infer
+    source_expr: uuid
+    status: bound
+    reason: 按字段类型生成默认值
+    evidence: []
+  - target_key: body.addressId
+    target_type: body
+    source_kind: code_infer
+    source_expr: default
+    status: bound
+    reason: 按字段类型/约束生成默认值
+    evidence: []
+  - target_key: body.couponId
+    target_type: body
+    source_kind: db_query
+    source_expr: db:template
+    status: bound
+    reason: 只读数据解析：样本/代码枚举/DB 模板命中
+    evidence:
+    - db:template:couponId
+    - template:couponId:fp:356a192b
+  - target_key: body.items
+    target_type: body
+    source_kind: code_infer
+    source_expr: default
+    status: bound
+    reason: 按字段类型/约束生成默认值
+    evidence: []
+  produces_context:
+  - field: data.id
+    for_step: POST /api/orders/{id}/pay@OrderController:59
+    for_param: null
+    transform: direct
+  - field: data.orderNo
+    for_step: ordercontroller_get_echo
+    for_param: __echo__
+    transform: direct
+  - field: data.userId
+    for_step: ordercontroller_get_echo
+    for_param: __echo__
+    transform: direct
+  - field: data.addressId
+    for_step: ordercontroller_get_echo
+    for_param: __echo__
+    transform: direct
+- name: ordercontroller_get_echo
+  method: GET
+  path: /api/orders/${ctx:POST /api/orders@OrderController:37:data.id}
+  description: OrderController - GET /api/orders/{id}
+  _api_id: GET /api/orders/{id}@OrderController:53
+  evidence_kind: fact
+  request:
+    headers:
+      Content-Type: application/json
+  auth_ref: auto_token
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: eq
+      expected: 0
+      message: $.code 应为成功码 0（路径参数由上游真实产出）
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段
+    - path: $.data.id
+      operator: eq
+      expected: ${ctx:POST /api/orders@OrderController:37:data.id}
+      expected_ref: $.step_0.response.data.id
+      message: 写后读回显：id 与写入响应一致
+    - path: $.data.orderNo
+      operator: eq
+      expected: ${ctx:POST /api/orders@OrderController:37:data.orderNo}
+      expected_ref: $.step_0.response.data.orderNo
+      message: 写后读回显：orderNo 与写入响应一致
+    - path: $.data.userId
+      operator: eq
+      expected: ${ctx:POST /api/orders@OrderController:37:data.userId}
+      expected_ref: $.step_0.response.data.userId
+      message: 写后读回显：userId 与写入响应一致
+    - path: $.data.addressId
+      operator: eq
+      expected: ${ctx:POST /api/orders@OrderController:37:data.addressId}
+      expected_ref: $.step_0.response.data.addressId
+      message: 写后读回显：addressId 与写入响应一致
+  param_bindings:
+  - target_key: path.id
+    target_type: path
+    source_kind: step_response
+    source_expr: $.step_0.response.data.id
+    status: bound
+    reason: 写后读回显：读取刚写入的资源
+    evidence:
+    - registry:POST /api/orders@OrderController:37
+- name: ordercontroller_post_2
+  method: POST
+  path: /api/orders/${ctx:POST /api/orders@OrderController:37:data.id}/pay
+  description: OrderController - POST /api/orders/{id}/pay
+  _api_id: POST /api/orders/{id}/pay@OrderController:59
+  evidence_kind: fact
+  request:
+    headers:
+      Content-Type: application/json
+  auth_ref: auto_token
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: eq
+      expected: 0
+      message: $.code 应为成功码 0（路径参数由上游真实产出）
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段
+  db_asserts:
+  - table: orders
+    operator: exists
+    where: null
+    confidence: 0.6
+    description: 验证 orders 表已插入记录
+  param_bindings:
+  - target_key: path.id
+    target_type: path
+    source_kind: step_response
+    source_expr: $.step_0.response.data.id
+    status: bound
+    reason: param_flows：步骤 0 的上游响应字段
+    evidence:
+    - registry:param_flows:POST /api/orders@OrderController:37
+  - target_key: body.id
+    target_type: body
+    source_kind: step_response
+    source_expr: $.step_0.response.data.id
+    status: bound
+    reason: param_flows：上游响应字段
+    evidence:
+    - registry:param_flows:POST /api/orders@OrderController:37
+  - target_key: body.username
+    target_type: body
+    source_kind: code_infer
+    source_expr: default
+    status: bound
+    reason: 按字段类型/约束生成默认值
+    evidence: []
+  - target_key: body.password
+    target_type: body
+    source_kind: code_infer
+    source_expr: default
+    status: bound
+    reason: 按字段类型/约束生成默认值
+    evidence: []
+  - target_key: body.role
+    target_type: body
+    source_kind: code_infer
+    source_expr: default
+    status: bound
+    reason: 按字段类型/约束生成默认值
+    evidence: []
+  produces_context:
+  - field: data.id
+    for_step: POST /api/refunds@RefundController:35
+    for_param: null
+    transform: direct
+  - field: data.orderNo
+    for_step: ordercontroller_get_echo
+    for_param: __echo__
+    transform: direct
+  - field: data.userId
+    for_step: ordercontroller_get_echo
+    for_param: __echo__
+    transform: direct
+  - field: data.addressId
+    for_step: ordercontroller_get_echo
+    for_param: __echo__
+    transform: direct
+- name: ordercontroller_get_echo_2
+  method: GET
+  path: /api/orders/${ctx:POST /api/orders/{id}/pay@OrderController:59:data.id}
+  description: OrderController - GET /api/orders/{id}
+  _api_id: GET /api/orders/{id}@OrderController:53
+  evidence_kind: fact
+  request:
+    headers:
+      Content-Type: application/json
+  auth_ref: auto_token
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: eq
+      expected: 0
+      message: $.code 应为成功码 0（路径参数由上游真实产出）
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段
+    - path: $.data.id
+      operator: eq
+      expected: ${ctx:POST /api/orders/{id}/pay@OrderController:59:data.id}
+      expected_ref: $.step_1.response.data.id
+      message: 写后读回显：id 与写入响应一致
+    - path: $.data.orderNo
+      operator: eq
+      expected: ${ctx:POST /api/orders/{id}/pay@OrderController:59:data.orderNo}
+      expected_ref: $.step_1.response.data.orderNo
+      message: 写后读回显：orderNo 与写入响应一致
+    - path: $.data.userId
+      operator: eq
+      expected: ${ctx:POST /api/orders/{id}/pay@OrderController:59:data.userId}
+      expected_ref: $.step_1.response.data.userId
+      message: 写后读回显：userId 与写入响应一致
+    - path: $.data.addressId
+      operator: eq
+      expected: ${ctx:POST /api/orders/{id}/pay@OrderController:59:data.addressId}
+      expected_ref: $.step_1.response.data.addressId
+      message: 写后读回显：addressId 与写入响应一致
+  param_bindings:
+  - target_key: path.id
+    target_type: path
+    source_kind: step_response
+    source_expr: $.step_1.response.data.id
+    status: bound
+    reason: 写后读回显：读取刚写入的资源
+    evidence:
+    - registry:POST /api/orders/{id}/pay@OrderController:59
+- name: refundcontroller_post
+  method: POST
+  path: /api/refunds
+  description: RefundController - POST /api/refunds
+  _api_id: POST /api/refunds@RefundController:35
+  evidence_kind: fact
+  request:
+    headers:
+      Content-Type: application/json
+    body:
+      orderId: ${ctx:POST /api/orders/{id}/pay@OrderController:59:data.id}
+      reason: ${rand8}
+  auth_ref: auto_token
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: eq
+      expected: 0
+      message: $.code 应为成功码 0
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段
+  db_asserts:
+  - table: refunds
+    operator: exists
+    where: null
+    confidence: 0.6
+    description: 验证 refunds 表已插入记录
+  produces_context:
+  - field: data.apiId
+    for_step: refundcontroller_get
+    for_param: id
+    transform: direct
+  - field: data.id
+    for_step: GET /api/refunds/{id}@RefundController:49
+    for_param: null
+    transform: direct
+  - field: data.refundNo
+    for_step: refundcontroller_get
+    for_param: __echo__
+    transform: direct
+  - field: data.orderId
+    for_step: refundcontroller_get
+    for_param: __echo__
+    transform: direct
+  - field: data.userId
+    for_step: refundcontroller_get
+    for_param: __echo__
+    transform: direct
+  param_bindings:
+  - target_key: body.orderId
+    target_type: body
+    source_kind: step_response
+    source_expr: $.step_1.response.data.id
+    status: bound
+    reason: param_flows：上游响应字段
+    evidence:
+    - registry:param_flows:POST /api/orders/{id}/pay@OrderController:59
+  - target_key: body.reason
+    target_type: body
+    source_kind: code_infer
+    source_expr: default
+    status: bound
+    reason: 按字段类型/约束生成默认值
+    evidence: []
+- name: refundcontroller_get
+  method: GET
+  path: /api/refunds/${ctx:POST /api/refunds@RefundController:35:data.id}
+  description: RefundController - GET /api/refunds/{id}
+  _api_id: GET /api/refunds/{id}@RefundController:49
+  evidence_kind: fact
+  request:
+    headers:
+      Content-Type: application/json
+  auth_ref: auto_token
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: eq
+      expected: 0
+      message: $.code 应为成功码 0（路径参数由上游真实产出）
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段
+    - path: $.data.id
+      operator: eq
+      expected: ${ctx:POST /api/refunds@RefundController:35:data.id}
+      expected_ref: $.step_2.response.data.id
+      message: 写后读回显：id 与写入响应一致
+    - path: $.data.refundNo
+      operator: eq
+      expected: ${ctx:POST /api/refunds@RefundController:35:data.refundNo}
+      expected_ref: $.step_2.response.data.refundNo
+      message: 写后读回显：refundNo 与写入响应一致
+    - path: $.data.orderId
+      operator: eq
+      expected: ${ctx:POST /api/refunds@RefundController:35:data.orderId}
+      expected_ref: $.step_2.response.data.orderId
+      message: 写后读回显：orderId 与写入响应一致
+    - path: $.data.userId
+      operator: eq
+      expected: ${ctx:POST /api/refunds@RefundController:35:data.userId}
+      expected_ref: $.step_2.response.data.userId
+      message: 写后读回显：userId 与写入响应一致
+  param_bindings:
+  - target_key: path.id
+    target_type: path
+    source_kind: step_response
+    source_expr: $.step_2.response.data.id
+    status: bound
+    reason: param_flows：步骤 2 的上游响应字段
+    evidence:
+    - registry:param_flows:POST /api/refunds@RefundController:35
+  produces_context:
+  - field: data.id
+    for_step: POST /api/admin/refunds/{id}/review@AdminController:105
+    for_param: null
+    transform: direct
+- name: admincontroller_post
+  method: POST
+  path: /api/admin/refunds/${ctx:GET /api/refunds/{id}@RefundController:49:data.id}/review
+  description: AdminController - POST /api/admin/refunds/{id}/review
+  _api_id: POST /api/admin/refunds/{id}/review@AdminController:105
+  evidence_kind: fact
+  request:
+    headers:
+      Content-Type: application/json
+    body:
+      approved: true
+      remark: 测试备注
+  auth_ref: auto_token_admin
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: eq
+      expected: 0
+      message: $.code 应为成功码 0（路径参数由上游真实产出）
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段
+  db_asserts:
+  - table: refunds
+    operator: exists
+    where: null
+    confidence: 0.6
+    description: 验证 refunds 表已插入记录
+  produces_context:
+  - field: data.apiId
+    for_step: refundcontroller_get
+    for_param: id
+    transform: direct
+  - field: data.id
+    for_step: GET /api/refunds/{id}@RefundController:49
+    for_param: null
+    transform: direct
+  - field: data.refundNo
+    for_step: refundcontroller_get
+    for_param: __echo__
+    transform: direct
+  - field: data.orderId
+    for_step: refundcontroller_get
+    for_param: __echo__
+    transform: direct
+  - field: data.userId
+    for_step: refundcontroller_get
+    for_param: __echo__
+    transform: direct
+  param_bindings:
+  - target_key: path.id
+    target_type: path
+    source_kind: step_response
+    source_expr: $.step_3.response.data.id
+    status: bound
+    reason: param_flows：步骤 3 的上游响应字段
+    evidence:
+    - registry:param_flows:GET /api/refunds/{id}@RefundController:49
+  - target_key: body.approved
+    target_type: body
+    source_kind: code_infer
+    source_expr: default
+    status: bound
+    reason: 按字段类型/约束生成默认值
+    evidence: []
+  - target_key: body.remark
+    target_type: body
+    source_kind: code_infer
+    source_expr: default
+    status: bound
+    reason: 按字段类型/约束生成默认值
+    evidence: []
+- name: refundcontroller_get_2
+  method: GET
+  path: /api/refunds/${ctx:POST /api/admin/refunds/{id}/review@AdminController:105:data.id}
+  description: RefundController - GET /api/refunds/{id}
+  _api_id: GET /api/refunds/{id}@RefundController:49
+  evidence_kind: fact
+  request:
+    headers:
+      Content-Type: application/json
+  auth_ref: auto_token
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: eq
+      expected: 0
+      message: $.code 应为成功码 0（路径参数由上游真实产出）
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段
+    - path: $.data.id
+      operator: eq
+      expected: ${ctx:POST /api/admin/refunds/{id}/review@AdminController:105:data.id}
+      expected_ref: $.step_4.response.data.id
+      message: 写后读回显：id 与写入响应一致
+    - path: $.data.refundNo
+      operator: eq
+      expected: ${ctx:POST /api/admin/refunds/{id}/review@AdminController:105:data.refundNo}
+      expected_ref: $.step_4.response.data.refundNo
+      message: 写后读回显：refundNo 与写入响应一致
+    - path: $.data.orderId
+      operator: eq
+      expected: ${ctx:POST /api/admin/refunds/{id}/review@AdminController:105:data.orderId}
+      expected_ref: $.step_4.response.data.orderId
+      message: 写后读回显：orderId 与写入响应一致
+    - path: $.data.userId
+      operator: eq
+      expected: ${ctx:POST /api/admin/refunds/{id}/review@AdminController:105:data.userId}
+      expected_ref: $.step_4.response.data.userId
+      message: 写后读回显：userId 与写入响应一致
+  consumes_context:
+  - ref: ${ctx:POST /api/admin/refunds/{id}/review@AdminController:105:data.apiId}
+    from_producer: POST /api/admin/refunds/{id}/review@AdminController:105
+    response_field: data.apiId
+    request_param: id
+  - ref: ${ctx:POST /api/refunds@RefundController:35:data.apiId}
+    from_producer: POST /api/refunds@RefundController:35
+    response_field: data.apiId
+    request_param: id
+  unbound_dependencies:
+  - from_producer: POST /api/orders@OrderController:37
+    response_field: data.apiId
+    request_param: id
+  - from_producer: POST /api/orders/{id}/pay@OrderController:59
+    response_field: data.apiId
+    request_param: id
+  param_bindings:
+  - target_key: path.id
+    target_type: path
+    source_kind: step_response
+    source_expr: $.step_4.response.data.id
+    status: bound
+    reason: param_flows：步骤 4 的上游响应字段
+    evidence:
+    - registry:param_flows:POST /api/admin/refunds/{id}/review@AdminController:105
+self_heal:
+  max_retries: 2
+  retry_interval_ms: 500
+  backoff_factor: 2.0
+  retry_status_codes:
+  - 408
+  - 409
+  - 429
+  - 500
+  - 502
+  - 503
+  - 504
+  retry_on_assertion: false
+  on_failure_actions:
+  - refresh_auth
+  - wait_for_upstream
+context_bindings:
+- consumer_step: refundcontroller_get
+  param: id
+  ref: ${ctx:POST /api/admin/refunds/{id}/review@AdminController:105:data.apiId}
+- consumer_step: refundcontroller_get
+  param: id
+  ref: ${ctx:POST /api/refunds@RefundController:35:data.apiId}
+scenario_type: positive
+order_source: flow_chains.yaml
+cleanup:
+  strategy: ctx_reverse
+template_version: 1
+case_signature: sha256:b9613c84ef4b36d82083b78b5356bcf3fa8bb9ce0b550681be2e3371061c96a9
+variant_of: scenario_flow_order_refund_lifecycle_b8137ba1
+variant_kind: anchor
+anchor_field: reason
+anchor_value: ${rand8}

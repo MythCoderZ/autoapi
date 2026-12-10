@@ -1,0 +1,645 @@
+{
+  "status": "ok",
+  "provider": "sqlite",
+  "summary": {
+    "checked": 94,
+    "verified": 0,
+    "table_missing": 88,
+    "column_missing": 6
+  },
+  "results": [
+    {
+      "api_id": "GET /api/addresses@AddressController:34",
+      "table": "address",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/addresses@AddressController:39",
+      "table": "address",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/addresses@AddressController:39",
+      "table": "address",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "PUT /api/addresses/{id}@AddressController:45",
+      "table": "address",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "DELETE /api/addresses/{id}@AddressController:52",
+      "table": "address",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/admin/users@AdminController:58",
+      "table": "sys_user",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "PUT /api/admin/users/{id}/role@AdminController:66",
+      "table": "sys_user",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/admin/products@AdminController:72",
+      "table": "product",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "PUT /api/admin/products/{id}@AdminController:77",
+      "table": "product",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "DELETE /api/admin/products/{id}@AdminController:83",
+      "table": "product",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/admin/orders@AdminController:89",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/admin/refunds@AdminController:97",
+      "table": "refunds",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/admin/refunds/{id}/review@AdminController:105",
+      "table": "refunds",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/admin/refunds/{id}/review@AdminController:105",
+      "table": "refunds",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/admin/stats@AdminController:111",
+      "table": "sys_user",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/admin/stats@AdminController:111",
+      "table": "product",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/admin/stats@AdminController:111",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/auth/register@AuthController:29",
+      "table": "sys_user",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/auth/register@AuthController:29",
+      "table": "sys_user",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/auth/login@AuthController:34",
+      "table": "sys_user",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/auth/refresh@AuthController:39",
+      "table": "sys_user",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/coupons@CouponController:30",
+      "table": "coupon",
+      "status": "column_missing",
+      "columns_missing": [
+        "amount",
+        "code",
+        "name",
+        "remaining_stock",
+        "threshold",
+        "total_stock",
+        "type",
+        "valid_from",
+        "valid_to"
+      ],
+      "columns_source": "entity_all"
+    },
+    {
+      "api_id": "POST /api/coupons/{id}/claim@CouponController:35",
+      "table": "user_coupon",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/coupons/{id}/claim@CouponController:35",
+      "table": "user_coupon",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/coupons/{id}/claim@CouponController:35",
+      "table": "coupon",
+      "status": "column_missing",
+      "columns_missing": [
+        "amount",
+        "code",
+        "name",
+        "remaining_stock",
+        "threshold",
+        "total_stock",
+        "type",
+        "valid_from",
+        "valid_to"
+      ],
+      "columns_source": "entity_all"
+    },
+    {
+      "api_id": "GET /api/coupons/mine@CouponController:41",
+      "table": "user_coupon",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/coupons/mine@CouponController:41",
+      "table": "coupon",
+      "status": "column_missing",
+      "columns_missing": [
+        "amount",
+        "code",
+        "name",
+        "remaining_stock",
+        "threshold",
+        "total_stock",
+        "type",
+        "valid_from",
+        "valid_to"
+      ],
+      "columns_source": "entity_all"
+    },
+    {
+      "api_id": "GET /api/files/{filename:.+}@FileController:34",
+      "table": "files",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/orders@OrderController:37",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/orders@OrderController:37",
+      "table": "order_item",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/orders@OrderController:37",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/orders/mine@OrderController:44",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/orders/{id}@OrderController:53",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/orders/{id}/pay@OrderController:59",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "table": "order_item",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/public/ping@PublicController:30",
+      "table": "pings",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/public/products@PublicController:35",
+      "table": "product",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/public/products/{id}@PublicController:43",
+      "table": "products",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/refunds@RefundController:35",
+      "table": "refunds",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/refunds@RefundController:35",
+      "table": "refunds",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/refunds@RefundController:35",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/refunds/mine@RefundController:41",
+      "table": "refunds",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/refunds/{id}@RefundController:49",
+      "table": "refunds",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/users/me@UserController:31",
+      "table": "mes",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "PUT /api/users/me@UserController:36",
+      "table": "sys_user",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/users/{id}@UserController:42",
+      "table": "users",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/addresses@AddressController:34",
+      "table": "address",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/addresses@AddressController:39",
+      "table": "address",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/addresses@AddressController:39",
+      "table": "address",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "PUT /api/addresses/{id}@AddressController:45",
+      "table": "address",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "DELETE /api/addresses/{id}@AddressController:52",
+      "table": "address",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/admin/users@AdminController:58",
+      "table": "sys_user",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "PUT /api/admin/users/{id}/role@AdminController:66",
+      "table": "sys_user",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/admin/products@AdminController:72",
+      "table": "product",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "PUT /api/admin/products/{id}@AdminController:77",
+      "table": "product",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "DELETE /api/admin/products/{id}@AdminController:83",
+      "table": "product",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/admin/orders@AdminController:89",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/admin/refunds@AdminController:97",
+      "table": "refunds",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/admin/refunds/{id}/review@AdminController:105",
+      "table": "refunds",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/admin/refunds/{id}/review@AdminController:105",
+      "table": "refunds",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/admin/stats@AdminController:111",
+      "table": "sys_user",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/admin/stats@AdminController:111",
+      "table": "product",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/admin/stats@AdminController:111",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/auth/register@AuthController:29",
+      "table": "sys_user",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/auth/register@AuthController:29",
+      "table": "sys_user",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/auth/login@AuthController:34",
+      "table": "sys_user",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/auth/refresh@AuthController:39",
+      "table": "sys_user",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/coupons@CouponController:30",
+      "table": "coupon",
+      "status": "column_missing",
+      "columns_missing": [
+        "amount",
+        "code",
+        "name",
+        "remaining_stock",
+        "threshold",
+        "total_stock",
+        "type",
+        "valid_from",
+        "valid_to"
+      ],
+      "columns_source": "entity_all"
+    },
+    {
+      "api_id": "POST /api/coupons/{id}/claim@CouponController:35",
+      "table": "user_coupon",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/coupons/{id}/claim@CouponController:35",
+      "table": "user_coupon",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/coupons/{id}/claim@CouponController:35",
+      "table": "coupon",
+      "status": "column_missing",
+      "columns_missing": [
+        "amount",
+        "code",
+        "name",
+        "remaining_stock",
+        "threshold",
+        "total_stock",
+        "type",
+        "valid_from",
+        "valid_to"
+      ],
+      "columns_source": "entity_all"
+    },
+    {
+      "api_id": "GET /api/coupons/mine@CouponController:41",
+      "table": "user_coupon",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/coupons/mine@CouponController:41",
+      "table": "coupon",
+      "status": "column_missing",
+      "columns_missing": [
+        "amount",
+        "code",
+        "name",
+        "remaining_stock",
+        "threshold",
+        "total_stock",
+        "type",
+        "valid_from",
+        "valid_to"
+      ],
+      "columns_source": "entity_all"
+    },
+    {
+      "api_id": "GET /api/files/{filename:.+}@FileController:34",
+      "table": "files",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/orders@OrderController:37",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/orders@OrderController:37",
+      "table": "order_item",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/orders@OrderController:37",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/orders/mine@OrderController:44",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/orders/{id}@OrderController:53",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/orders/{id}/pay@OrderController:59",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/orders/{id}/cancel@OrderController:65",
+      "table": "order_item",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/public/ping@PublicController:30",
+      "table": "pings",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/public/products@PublicController:35",
+      "table": "product",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/public/products/{id}@PublicController:43",
+      "table": "products",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/refunds@RefundController:35",
+      "table": "refunds",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/refunds@RefundController:35",
+      "table": "refunds",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "POST /api/refunds@RefundController:35",
+      "table": "orders",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/refunds/mine@RefundController:41",
+      "table": "refunds",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/refunds/{id}@RefundController:49",
+      "table": "refunds",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/users/me@UserController:31",
+      "table": "mes",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "PUT /api/users/me@UserController:36",
+      "table": "sys_user",
+      "status": "table_missing",
+      "columns_missing": []
+    },
+    {
+      "api_id": "GET /api/users/{id}@UserController:42",
+      "table": "users",
+      "status": "table_missing",
+      "columns_missing": []
+    }
+  ],
+  "tables": [
+    "coupon"
+  ]
+}

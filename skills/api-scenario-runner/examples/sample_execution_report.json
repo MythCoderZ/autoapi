@@ -1,0 +1,127 @@
+{
+  "scenario_id": "scenario_main_flow_register_to_graph",
+  "status": "passed",
+  "duration_ms": 18743,
+  "role": "default",
+  "mode": "engine",
+  "started_at": "2025-01-15T10:23:41.123Z",
+  "finished_at": "2025-01-15T10:24:00.000Z",
+  "base_url": "http://localhost:8080",
+  "repair_applied": {
+    "triggered": true,
+    "action": "re_login_token",
+    "attempts": 1,
+    "step_name": "create_project",
+    "original_error": "HTTP 401 Unauthorized",
+    "repair_strategy": "re_login_token",
+    "result": "fixed"
+  },
+  "steps": [
+    {
+      "name": "register_user",
+      "method": "POST",
+      "path": "/api/auth/register",
+      "status": "passed",
+      "duration_ms": 412,
+      "http_status": 201,
+      "assertions": [
+        { "type": "status_code", "expected": 201, "actual": 201, "passed": true },
+        { "type": "jsonpath", "path": "$.data.id", "operator": "exists", "passed": true },
+        { "type": "jsonpath", "path": "$.data.username", "operator": "eq", "expected": "test-user-a1b2c3d4", "actual": "test-user-a1b2c3d4", "passed": true }
+      ],
+      "db_asserts": [
+        { "table": "users", "column": "id", "operator": "exists", "expected": 15, "actual": 15, "passed": true, "description": "验证 DB 中用户记录已创建" }
+      ],
+      "extracts": [
+        { "name": "user_id", "jsonpath": "$.data.id", "value": 15 }
+      ]
+    },
+    {
+      "name": "login",
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": "passed",
+      "duration_ms": 287,
+      "http_status": 200,
+      "assertions": [
+        { "type": "status_code", "expected": 200, "actual": 200, "passed": true },
+        { "type": "jsonpath", "path": "$.data.token", "operator": "exists", "passed": true }
+      ],
+      "extracts": [
+        { "name": "auto_token", "jsonpath": "$.data.token", "value": "eyJhbGciOiJIUzI1NiIs..." }
+      ]
+    },
+    {
+      "name": "create_project",
+      "method": "POST",
+      "path": "/api/projects",
+      "status": "passed",
+      "duration_ms": 356,
+      "http_status": 201,
+      "assertions": [
+        { "type": "status_code", "expected": 201, "actual": 201, "passed": true }
+      ],
+      "extracts": [
+        { "name": "project_id", "jsonpath": "$.data.id", "value": 42 }
+      ],
+      "db_asserts": [
+        { "table": "projects", "column": "id", "operator": "exists", "expected": 42, "actual": 42, "passed": true },
+        { "table": "project_members", "column": "project_id", "operator": "exists", "expected": 42, "actual": 42, "passed": true }
+      ]
+    },
+    {
+      "name": "trigger_graph_generation",
+      "method": "POST",
+      "path": "/api/projects/42/graph",
+      "status": "passed",
+      "duration_ms": 154,
+      "http_status": 202,
+      "assertions": [
+        { "type": "status_code", "expected": 202, "actual": 202, "passed": true }
+      ]
+    },
+    {
+      "name": "poll_graph_status_until_ready",
+      "method": "GET",
+      "path": "/api/graphs/101",
+      "status": "passed",
+      "duration_ms": 12500,
+      "http_status": 200,
+      "assertions": [
+        { "type": "status_code", "expected": 200, "actual": 200, "passed": true },
+        { "type": "jsonpath", "path": "$.data.status", "operator": "eq", "expected": "READY", "actual": "READY", "passed": true }
+      ],
+      "retry": {
+        "attempts": 7,
+        "total_ms": 12500,
+        "poll_until": true,
+        "final_status": "success"
+      }
+    },
+    {
+      "name": "delete_project",
+      "method": "DELETE",
+      "path": "/api/projects/42",
+      "status": "passed",
+      "duration_ms": 89,
+      "http_status": 204,
+      "assertions": [
+        { "type": "status_code", "expected": 204, "actual": 204, "passed": true }
+      ],
+      "db_asserts": [
+        { "table": "projects", "column": "id", "operator": "not_exists", "expected": 42, "actual": null, "passed": true }
+      ]
+    }
+  ],
+  "db_check_summary": {
+    "db_type": "MySQL",
+    "queries_run": 5,
+    "assertions_passed": 5,
+    "assertions_failed": 0
+  },
+  "environment": {
+    "runner_version": "3.0.0",
+    "python_version": "3.11.7",
+    "os": "Windows 11"
+  }
+}

@@ -1,0 +1,52 @@
+framework_id: restassured_testng
+display_name: RestAssured + TestNG (Java)
+language: java
+status: active
+version: "1.0"
+description: |
+  当前默认后端。使用 Java TestNG 作为测试框架，RestAssured 作为 HTTP 客户端，
+  Hamcrest 作为断言库，DataFaker 作为数据生成工具。
+  适合 JVM 后端 API 接口测试，可直接纳入 Maven CI 流水线。
+
+template_engine: jinja2
+template_dir: templates/
+entry_templates:
+  pom: pom.xml.tpl
+  suite_xml: testng.xml.tpl
+  scenario_class: testng_scenario.java.tpl
+  step_method: testng_step.java.tpl
+  base_test: BaseTest.java.tpl
+  auth_helper: AuthHelper.java.tpl
+  db_helper: DbHelper.java.tpl
+  self_heal_helper: SelfHealHelper.java.tpl
+  api_helper: Api.java.tpl
+  api_class: api_class.java.tpl
+  api_method: api_method.java.tpl
+
+dependencies:
+  - groupId: io.restassured
+    artifactId: rest-assured
+    version: "5.5.0"
+  - groupId: org.testng
+    artifactId: testng
+    version: "7.10.2"
+  - groupId: org.hamcrest
+    artifactId: hamcrest
+    version: "2.2"
+  - groupId: net.datafaker
+    artifactId: datafaker
+    version: "2.3.1"
+
+runner_mode: codegen
+compatible_schema: scenario_yaml.schema.json
+
+scaffold_generated:
+  - pom.xml
+  - testng.xml
+  - src/test/java/**/*Scenario.java
+  - src/test/java/**/*Step.java
+  - src/test/java/**/BaseTest.java
+  - src/test/java/**/AuthHelper.java
+  - src/test/java/**/DbHelper.java
+  - src/test/java/**/api/Api.java
+  - src/test/java/**/api/*Api.java

@@ -1,0 +1,489 @@
+scenario_id: scenario_flow_candidate_products_84466510
+description: products 资源生命周期候选链（flow 链，4 步） · 3 处 context 注入
+priority: P0
+tags:
+- P0
+- flow
+- order_source:crud_template
+roles:
+- name: default
+  auth:
+    strategy: auto_login
+    login_method: POST
+    login_path: /api/auth/login
+    login_body:
+      username: ${test_username}
+      password: ${test_password}
+    token_extract:
+      strategy: jsonpath
+      jsonpath: $.data.token
+    credentials:
+      username: ${test_username}
+      password: ${test_password}
+    token_header: Authorization
+    token_prefix: 'Bearer '
+    register_path: ''
+- name: admin
+  auth:
+    strategy: auto_login
+    login_method: POST
+    login_path: /api/auth/login
+    login_body:
+      username: admin
+      password: admin123
+    token_extract:
+      strategy: jsonpath
+      jsonpath: $.data.token
+    credentials:
+      username: admin
+      password: admin123
+    token_header: Authorization
+    token_prefix: 'Bearer '
+    register_path: ''
+variables:
+- name: run_uuid
+  value: ''
+  strategy: uuid
+- name: test_username
+  value: test_${rand8}
+  strategy: literal
+- name: test_password
+  value: Test@1234
+  strategy: literal
+- name: auto_token
+  value: ''
+  strategy: literal
+- name: _global_context
+  value: {}
+  strategy: context
+on_failure: abort
+setup:
+  db_cleanup_before: []
+teardown:
+  db_cleanup_after: []
+steps:
+- name: prep_register
+  method: POST
+  path: /api/auth/register
+  description: 前置注册测试账号（POST /api/auth/register）
+  _api_id: POST /api/auth/register
+  request:
+    headers:
+      Content-Type: application/json
+    body:
+      username: ${test_username}
+      password: ${test_password}
+      nickname: nick${rand4}
+      email: test${rand4}@example.com
+      phone: '13800138000'
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: in
+      expected:
+      - 0
+      - 40001
+      - 40002
+      - 40003
+      - 40005
+      - 40006
+      - 40007
+      - 40008
+      - 40009
+      - 40010
+      - 40011
+      - 40101
+      - 40301
+      - 40401
+      - 50000
+      message: $.code 应为成功(0)或已存在等业务拒绝码
+  on_failure: continue
+  evidence_kind: inference
+  tags:
+  - prep
+  - register
+- name: admincontroller_post
+  method: POST
+  path: /api/admin/products
+  description: AdminController - POST /api/admin/products
+  _api_id: POST /api/admin/products@AdminController:72
+  evidence_kind: fact
+  request:
+    headers:
+      Content-Type: application/json
+    body:
+      name: 测试名称${rand4}
+      description: 测试描述
+      price: 1
+      stock: 1
+      status: ON_SALE
+  auth_ref: auto_token_admin
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: eq
+      expected: 0
+      message: $.code 应为成功码 0
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段
+  db_asserts:
+  - table: product
+    operator: exists
+    where: null
+    confidence: 0.6
+    description: 验证 product 表已插入记录
+  produces_context:
+  - field: data.apiId
+    for_step: admincontroller_put
+    for_param: id
+    transform: direct
+  - field: data.apiId
+    for_step: admincontroller_delete
+    for_param: id
+    transform: direct
+  - field: data.apiId
+    for_step: publiccontroller_get
+    for_param: id
+    transform: direct
+  - field: data.id
+    for_step: GET /api/public/products/{id}@PublicController:43
+    for_param: null
+    transform: direct
+  - field: data.name
+    for_step: publiccontroller_get
+    for_param: __echo__
+    transform: direct
+  - field: data.description
+    for_step: publiccontroller_get
+    for_param: __echo__
+    transform: direct
+  - field: data.price
+    for_step: publiccontroller_get
+    for_param: __echo__
+    transform: direct
+  param_bindings:
+  - target_key: body.name
+    target_type: body
+    source_kind: code_infer
+    source_expr: default
+    status: bound
+    reason: 按字段类型/约束生成默认值
+    evidence: []
+  - target_key: body.description
+    target_type: body
+    source_kind: code_infer
+    source_expr: default
+    status: bound
+    reason: 按字段类型/约束生成默认值
+    evidence: []
+  - target_key: body.price
+    target_type: body
+    source_kind: code_infer
+    source_expr: default
+    status: bound
+    reason: 按字段类型/约束生成默认值
+    evidence: []
+  - target_key: body.stock
+    target_type: body
+    source_kind: code_infer
+    source_expr: default
+    status: bound
+    reason: 按字段类型/约束生成默认值
+    evidence: []
+  - target_key: body.status
+    target_type: body
+    source_kind: code_infer
+    source_expr: enum:first
+    status: bound
+    reason: 只读数据解析：样本/代码枚举/DB 模板命中
+    evidence:
+    - registry:enum:POST /api/admin/products@AdminController:72
+- name: publiccontroller_get
+  method: GET
+  path: /api/public/products/${ctx:POST /api/admin/products@AdminController:72:data.id}
+  description: PublicController - GET /api/public/products/{id}
+  _api_id: GET /api/public/products/{id}@PublicController:43
+  evidence_kind: fact
+  request:
+    headers:
+      Content-Type: application/json
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: eq
+      expected: 0
+      message: $.code 应为成功码 0（路径参数由上游真实产出）
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段
+    - path: $.data.id
+      operator: eq
+      expected: ${ctx:POST /api/admin/products@AdminController:72:data.id}
+      expected_ref: $.step_0.response.data.id
+      message: 写后读回显：id 与写入响应一致
+    - path: $.data.name
+      operator: eq
+      expected: ${ctx:POST /api/admin/products@AdminController:72:data.name}
+      expected_ref: $.step_0.response.data.name
+      message: 写后读回显：name 与写入响应一致
+    - path: $.data.description
+      operator: eq
+      expected: ${ctx:POST /api/admin/products@AdminController:72:data.description}
+      expected_ref: $.step_0.response.data.description
+      message: 写后读回显：description 与写入响应一致
+    - path: $.data.price
+      operator: eq
+      expected: ${ctx:POST /api/admin/products@AdminController:72:data.price}
+      expected_ref: $.step_0.response.data.price
+      message: 写后读回显：price 与写入响应一致
+  consumes_context:
+  - ref: ${ctx:POST /api/admin/products@AdminController:72:data.apiId}
+    from_producer: POST /api/admin/products@AdminController:72
+    response_field: data.apiId
+    request_param: id
+  param_bindings:
+  - target_key: path.id
+    target_type: path
+    source_kind: step_response
+    source_expr: $.step_0.response.data.id
+    status: bound
+    reason: param_flows：步骤 0 的上游响应字段
+    evidence:
+    - registry:param_flows:POST /api/admin/products@AdminController:72
+- name: admincontroller_put
+  method: PUT
+  path: /api/admin/products/${ctx:POST /api/admin/products@AdminController:72:data.id}
+  description: AdminController - PUT /api/admin/products/{id}
+  _api_id: PUT /api/admin/products/{id}@AdminController:77
+  evidence_kind: fact
+  request:
+    headers:
+      Content-Type: application/json
+    body:
+      name: 测试名称${rand4}
+      description: 测试描述
+      price: 1
+      stock: 1
+      status: ON_SALE
+  auth_ref: auto_token_admin
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: eq
+      expected: 0
+      message: $.code 应为成功码 0（路径参数由上游真实产出）
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段
+  db_asserts:
+  - table: product
+    operator: exists
+    where: null
+    confidence: 0.6
+    description: 验证 product 表已插入记录
+  consumes_context:
+  - ref: ${ctx:POST /api/admin/products@AdminController:72:data.apiId}
+    from_producer: POST /api/admin/products@AdminController:72
+    response_field: data.apiId
+    request_param: id
+  param_bindings:
+  - target_key: path.id
+    target_type: path
+    source_kind: step_response
+    source_expr: $.step_0.response.data.id
+    status: bound
+    reason: param_flows：步骤 0 的上游响应字段
+    evidence:
+    - registry:param_flows:POST /api/admin/products@AdminController:72
+  - target_key: body.name
+    target_type: body
+    source_kind: code_infer
+    source_expr: default
+    status: bound
+    reason: 按字段类型/约束生成默认值
+    evidence: []
+  - target_key: body.description
+    target_type: body
+    source_kind: code_infer
+    source_expr: default
+    status: bound
+    reason: 按字段类型/约束生成默认值
+    evidence: []
+  - target_key: body.price
+    target_type: body
+    source_kind: code_infer
+    source_expr: default
+    status: bound
+    reason: 按字段类型/约束生成默认值
+    evidence: []
+  - target_key: body.stock
+    target_type: body
+    source_kind: code_infer
+    source_expr: default
+    status: bound
+    reason: 按字段类型/约束生成默认值
+    evidence: []
+  - target_key: body.status
+    target_type: body
+    source_kind: code_infer
+    source_expr: enum:first
+    status: bound
+    reason: 只读数据解析：样本/代码枚举/DB 模板命中
+    evidence:
+    - registry:enum:PUT /api/admin/products/{id}@AdminController:77
+  produces_context:
+  - field: data.id
+    for_step: publiccontroller_get_echo
+    for_param: __echo__
+    transform: direct
+  - field: data.name
+    for_step: publiccontroller_get_echo
+    for_param: __echo__
+    transform: direct
+  - field: data.description
+    for_step: publiccontroller_get_echo
+    for_param: __echo__
+    transform: direct
+  - field: data.price
+    for_step: publiccontroller_get_echo
+    for_param: __echo__
+    transform: direct
+- name: publiccontroller_get_echo
+  method: GET
+  path: /api/public/products/${ctx:PUT /api/admin/products/{id}@AdminController:77:data.id}
+  description: PublicController - GET /api/public/products/{id}
+  _api_id: GET /api/public/products/{id}@PublicController:43
+  evidence_kind: fact
+  request:
+    headers:
+      Content-Type: application/json
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: eq
+      expected: 0
+      message: $.code 应为成功码 0（路径参数由上游真实产出）
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段
+    - path: $.data.id
+      operator: eq
+      expected: ${ctx:PUT /api/admin/products/{id}@AdminController:77:data.id}
+      expected_ref: $.step_2.response.data.id
+      message: 写后读回显：id 与写入响应一致
+    - path: $.data.name
+      operator: eq
+      expected: ${ctx:PUT /api/admin/products/{id}@AdminController:77:data.name}
+      expected_ref: $.step_2.response.data.name
+      message: 写后读回显：name 与写入响应一致
+    - path: $.data.description
+      operator: eq
+      expected: ${ctx:PUT /api/admin/products/{id}@AdminController:77:data.description}
+      expected_ref: $.step_2.response.data.description
+      message: 写后读回显：description 与写入响应一致
+    - path: $.data.price
+      operator: eq
+      expected: ${ctx:PUT /api/admin/products/{id}@AdminController:77:data.price}
+      expected_ref: $.step_2.response.data.price
+      message: 写后读回显：price 与写入响应一致
+  param_bindings:
+  - target_key: path.id
+    target_type: path
+    source_kind: step_response
+    source_expr: $.step_2.response.data.id
+    status: bound
+    reason: 写后读回显：读取刚写入的资源
+    evidence:
+    - registry:PUT /api/admin/products/{id}@AdminController:77
+- name: admincontroller_delete
+  method: DELETE
+  path: /api/admin/products/${ctx:POST /api/admin/products@AdminController:72:data.id}
+  description: AdminController - DELETE /api/admin/products/{id}
+  _api_id: DELETE /api/admin/products/{id}@AdminController:83
+  evidence_kind: fact
+  request:
+    headers:
+      Content-Type: application/json
+  auth_ref: auto_token_admin
+  assertions:
+    status_code: 200
+    jsonpath:
+    - path: $.code
+      operator: exists
+      message: 响应应包含 code 字段（检测到 Result 响应格式）
+    - path: $.code
+      operator: eq
+      expected: 0
+      message: $.code 应为成功码 0（路径参数由上游真实产出）
+    - path: $.msg
+      operator: exists
+      message: 响应应包含 msg 字段
+  db_asserts: []
+  consumes_context:
+  - ref: ${ctx:POST /api/admin/products@AdminController:72:data.apiId}
+    from_producer: POST /api/admin/products@AdminController:72
+    response_field: data.apiId
+    request_param: id
+  unbound_dependencies:
+  - from_producer: PUT /api/admin/products/{id}@AdminController:77
+    response_field: data.apiId
+    request_param: id
+  param_bindings:
+  - target_key: path.id
+    target_type: path
+    source_kind: step_response
+    source_expr: $.step_0.response.data.id
+    status: bound
+    reason: param_flows：步骤 0 的上游响应字段
+    evidence:
+    - registry:param_flows:POST /api/admin/products@AdminController:72
+self_heal:
+  max_retries: 2
+  retry_interval_ms: 500
+  backoff_factor: 2.0
+  retry_status_codes:
+  - 408
+  - 409
+  - 429
+  - 500
+  - 502
+  - 503
+  - 504
+  retry_on_assertion: false
+  on_failure_actions:
+  - refresh_auth
+  - wait_for_upstream
+context_bindings:
+- consumer_step: admincontroller_put
+  param: id
+  ref: ${ctx:POST /api/admin/products@AdminController:72:data.apiId}
+- consumer_step: admincontroller_delete
+  param: id
+  ref: ${ctx:POST /api/admin/products@AdminController:72:data.apiId}
+- consumer_step: publiccontroller_get
+  param: id
+  ref: ${ctx:POST /api/admin/products@AdminController:72:data.apiId}
+scenario_type: positive
+order_source: crud_template
+cleanup:
+  strategy: none
+template_version: 1
+case_signature: sha256:4af341fd5ad530f0fa7aeb97398b7b8dac04c0100b148f62d0578a4e0e25e002

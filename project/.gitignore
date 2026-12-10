@@ -1,0 +1,7 @@
+target/
+data/
+uploads/
+*.log
+app.pid
+.idea/
+*.iml
