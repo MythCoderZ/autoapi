@@ -41,6 +41,20 @@ app:
     expiration-hours: 2
   upload:
     dir: ./uploads
+  # 非 HTTP 协议靶场服务端口（TCP 行协议 / UDP 数据报），不影响 HTTP 基线
+  protocol:
+    tcp-port: 19090
+    udp-port: 19091
+
+# 验证开关：可注入缺陷，默认全部关闭（保护现有基线）。
+# 通过 GET/POST /api/public/verification/flags 查询与切换。
+verification:
+  pricing-bug: false
+  status-machine-bug: false
+  refund-writeback-bug: false
+  order-expire-minutes: 30
+  # 默认每天凌晨3点；需要触发真实关单可改为如 "0/10 * * * * ?"（每10秒）
+  order-expire-cron: "0 0 3 * * ?"
 
 logging:
   level:

@@ -3,17 +3,20 @@ package com.example.midtest.app.bootstrap;
 import com.example.midtest.app.entity.Address;
 import com.example.midtest.app.entity.Coupon;
 import com.example.midtest.app.entity.Product;
+import com.example.midtest.app.entity.Sku;
 import com.example.midtest.app.entity.SysUser;
 import com.example.midtest.app.entity.UserCoupon;
 import com.example.midtest.app.entity.enums.CouponStatus;
 import com.example.midtest.app.entity.enums.CouponType;
 import com.example.midtest.app.entity.enums.ProductStatus;
 import com.example.midtest.app.entity.enums.Role;
+import com.example.midtest.app.entity.enums.SkuChannel;
 import com.example.midtest.app.entity.enums.UserCouponStatus;
 import com.example.midtest.app.entity.enums.UserStatus;
 import com.example.midtest.app.repository.AddressRepository;
 import com.example.midtest.app.repository.CouponRepository;
 import com.example.midtest.app.repository.ProductRepository;
+import com.example.midtest.app.repository.SkuRepository;
 import com.example.midtest.app.repository.SysUserRepository;
 import com.example.midtest.app.repository.UserCouponRepository;
 import org.slf4j.Logger;
@@ -39,6 +42,7 @@ public class DataInitializer implements CommandLineRunner {
     private final CouponRepository couponRepository;
     private final AddressRepository addressRepository;
     private final UserCouponRepository userCouponRepository;
+    private final SkuRepository skuRepository;
     private final PasswordEncoder passwordEncoder;
 
     public DataInitializer(SysUserRepository sysUserRepository,
@@ -46,12 +50,14 @@ public class DataInitializer implements CommandLineRunner {
                            CouponRepository couponRepository,
                            AddressRepository addressRepository,
                            UserCouponRepository userCouponRepository,
+                           SkuRepository skuRepository,
                            PasswordEncoder passwordEncoder) {
         this.sysUserRepository = sysUserRepository;
         this.productRepository = productRepository;
         this.couponRepository = couponRepository;
         this.addressRepository = addressRepository;
         this.userCouponRepository = userCouponRepository;
+        this.skuRepository = skuRepository;
         this.passwordEncoder = passwordEncoder;
     }
 
@@ -68,8 +74,8 @@ public class DataInitializer implements CommandLineRunner {
         SysUser alice = saveUser("alice", "Alice@123", "爱丽丝", "alice@example.com", "13800000002", Role.USER);
         SysUser bob = saveUser("bob", "Bob@12345", "鲍勃", "bob@example.com", "13800000003", Role.USER);
 
-        saveProduct("机械键盘", "87 键机械键盘，青轴", new BigDecimal("299.00"), 50, ProductStatus.ON_SALE);
-        saveProduct("无线鼠标", "2.4G 无线鼠标", new BigDecimal("99.00"), 3, ProductStatus.ON_SALE);
+        Product keyboard = saveProduct("机械键盘", "87 键机械键盘，青轴", new BigDecimal("299.00"), 50, ProductStatus.ON_SALE);
+        Product mouse = saveProduct("无线鼠标", "2.4G 无线鼠标", new BigDecimal("99.00"), 3, ProductStatus.ON_SALE);
         saveProduct("下架显示器", "27 寸 2K 显示器（已下架）", new BigDecimal("1299.00"), 10, ProductStatus.OFF_SHELF);
 
         Coupon fullCut = saveCoupon("FULL100MINUS10", "满100减10", CouponType.FIXED,
@@ -91,6 +97,12 @@ public class DataInitializer implements CommandLineRunner {
         userCoupon.setStatus(UserCouponStatus.UNUSED);
         userCoupon.setClaimedAt(now);
         userCouponRepository.save(userCoupon);
+
+        // SKU 造数验证钩子：唯一键 + 复合唯一(category+spec) + 必填外键 + 枚举编码 + 软删 + 时间窗
+        saveSku("SKU-KEYBOARD87", "机械键盘标准版", keyboard.getId(), "87键-青轴",
+                SkuChannel.ONLINE, new BigDecimal("279.00"), 30, now.minusDays(1), now.plusDays(60));
+        saveSku("SKU-MOUSE24G", "无线鼠标标准版", mouse.getId(), "2.4G-黑色",
+                SkuChannel.RETAIL, new BigDecimal("89.00"), 20, now.minusDays(1), now.plusDays(60));
 
         log.info("种子数据初始化完成: adminId={}, aliceId={}, bobId={}", admin.getId(), alice.getId(), bob.getId());
     }
@@ -134,6 +146,22 @@ public class DataInitializer implements CommandLineRunner {
         coupon.setValidTo(validTo);
         coupon.setStatus(status);
         return couponRepository.save(coupon);
+    }
+
+    private Sku saveSku(String skuCode, String name, Long categoryId, String spec,
+                        SkuChannel channel, BigDecimal price, int stock,
+                        LocalDateTime validFrom, LocalDateTime validTo) {
+        Sku sku = new Sku();
+        sku.setSkuCode(skuCode);
+        sku.setName(name);
+        sku.setCategoryId(categoryId);
+        sku.setSpec(spec);
+        sku.setChannel(channel);
+        sku.setPrice(price);
+        sku.setStock(stock);
+        sku.setValidFrom(validFrom);
+        sku.setValidTo(validTo);
+        return skuRepository.save(sku);
     }
 
     private Address saveAddress(Long userId, String receiver, String phone, String province,

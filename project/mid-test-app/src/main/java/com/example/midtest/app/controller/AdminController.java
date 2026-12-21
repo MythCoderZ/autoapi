@@ -7,6 +7,7 @@ import com.example.midtest.app.dto.RefundReviewRequest;
 import com.example.midtest.app.dto.RefundVO;
 import com.example.midtest.app.dto.RoleUpdateRequest;
 import com.example.midtest.app.dto.UserVO;
+import com.example.midtest.app.service.OrderExpirationScheduler;
 import com.example.midtest.app.service.OrderService;
 import com.example.midtest.app.service.ProductService;
 import com.example.midtest.app.service.RefundService;
@@ -42,17 +43,20 @@ public class AdminController {
     private final OrderService orderService;
     private final StatsService statsService;
     private final RefundService refundService;
+    private final OrderExpirationScheduler orderExpirationScheduler;
 
     public AdminController(UserService userService,
                            ProductService productService,
                            OrderService orderService,
                            StatsService statsService,
-                           RefundService refundService) {
+                           RefundService refundService,
+                           OrderExpirationScheduler orderExpirationScheduler) {
         this.userService = userService;
         this.productService = productService;
         this.orderService = orderService;
         this.statsService = statsService;
         this.refundService = refundService;
+        this.orderExpirationScheduler = orderExpirationScheduler;
     }
 
     @GetMapping("/users")
@@ -86,6 +90,14 @@ public class AdminController {
         return Result.ok();
     }
 
+    /** 库存预热/补货：链路前置准备，返回补货后的商品。 */
+    @PostMapping("/products/{id}/replenish")
+    public Result<ProductVO> replenishProduct(
+            @PathVariable @Positive(message = "商品ID必须为正数") Long id,
+            @RequestParam(defaultValue = "10") @Min(0) @Max(99999) int quantity) {
+        return Result.ok(productService.replenish(id, quantity));
+    }
+
     @GetMapping("/orders")
     public Result<PageResult<OrderVO>> listOrders(
             @RequestParam(required = false) @Size(max = 20, message = "状态长度不能超过20") String status,
@@ -116,5 +128,11 @@ public class AdminController {
     @DeleteMapping("/cache")
     public Result<Void> clearCache() {
         return Result.ok();
+    }
+
+    /** 手动触发超时关单：返回关闭订单数，便于场景确定性验证定时任务逻辑。 */
+    @PostMapping("/orders/expire")
+    public Result<Integer> expireStaleOrders() {
+        return Result.ok(orderExpirationScheduler.expireStaleOrders());
     }
 }

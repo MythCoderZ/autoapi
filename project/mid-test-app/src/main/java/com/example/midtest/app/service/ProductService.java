@@ -73,6 +73,19 @@ public class ProductService {
         productRepository.restoreStock(productId, quantity);
     }
 
+    /** 库存预热/补货：把库存补充到指定数量（差值），用于跨接口链路的前置准备。 */
+    @Transactional
+    public ProductVO replenish(Long id, int quantity) {
+        if (quantity < 0) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "补货数量不能为负");
+        }
+        Product product = getRequired(id);
+        if (quantity > 0) {
+            productRepository.restoreStock(id, quantity);
+        }
+        return toVO(productRepository.findById(id).orElse(product));
+    }
+
     @Transactional
     public ProductVO create(ProductRequest request) {
         Product product = new Product();

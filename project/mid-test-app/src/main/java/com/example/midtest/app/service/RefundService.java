@@ -1,6 +1,7 @@
 package com.example.midtest.app.service;
 
 import com.example.midtest.app.common.LoginUser;
+import com.example.midtest.app.config.VerificationFlags;
 import com.example.midtest.app.dto.RefundApplyRequest;
 import com.example.midtest.app.dto.RefundReviewRequest;
 import com.example.midtest.app.dto.RefundVO;
@@ -33,10 +34,13 @@ public class RefundService {
 
     private final RefundRepository refundRepository;
     private final OrderRepository orderRepository;
+    private final VerificationFlags flags;
 
-    public RefundService(RefundRepository refundRepository, OrderRepository orderRepository) {
+    public RefundService(RefundRepository refundRepository, OrderRepository orderRepository,
+                         VerificationFlags flags) {
         this.refundRepository = refundRepository;
         this.orderRepository = orderRepository;
+        this.flags = flags;
     }
 
     /**
@@ -106,11 +110,21 @@ public class RefundService {
         if (refund.getStatus() != RefundStatus.PENDING) {
             throw new BusinessException(ResultCode.REFUND_STATUS_INVALID);
         }
-        refund.setStatus(Boolean.TRUE.equals(request.getApproved())
-                ? RefundStatus.APPROVED : RefundStatus.REJECTED);
+        boolean approved = Boolean.TRUE.equals(request.getApproved());
+        refund.setStatus(approved ? RefundStatus.APPROVED : RefundStatus.REJECTED);
         refund.setReviewedAt(LocalDateTime.now());
         refund.setReviewRemark(request.getRemark());
         refundRepository.save(refund);
+
+        // 跨接口状态联动：审核通过时把订单回写为 REFUNDED。
+        // 【可注入缺陷 refundWritebackBug】开启后跳过回写——用于验证
+        // 「审核后再查订单状态」这类跨接口写后读断言能否抓到缺陷。
+        if (approved && !flags.isRefundWritebackBug()) {
+            orderRepository.findById(refund.getOrderId()).ifPresent(order -> {
+                order.setStatus(OrderStatus.REFUNDED);
+                orderRepository.save(order);
+            });
+        }
         return toVO(refund);
     }
 

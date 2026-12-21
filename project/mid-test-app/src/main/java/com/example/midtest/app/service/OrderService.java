@@ -1,6 +1,7 @@
 package com.example.midtest.app.service;
 
 import com.example.midtest.app.common.LoginUser;
+import com.example.midtest.app.config.VerificationFlags;
 import com.example.midtest.app.dto.OrderCreateRequest;
 import com.example.midtest.app.dto.OrderItemVO;
 import com.example.midtest.app.dto.OrderVO;
@@ -42,6 +43,7 @@ public class OrderService {
     private final CouponService couponService;
     private final PricingService pricingService;
     private final NotificationService notificationService;
+    private final VerificationFlags flags;
 
     public OrderService(OrderRepository orderRepository,
                         OrderItemRepository orderItemRepository,
@@ -49,7 +51,8 @@ public class OrderService {
                         ProductService productService,
                         CouponService couponService,
                         PricingService pricingService,
-                        NotificationService notificationService) {
+                        NotificationService notificationService,
+                        VerificationFlags flags) {
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
         this.addressService = addressService;
@@ -57,6 +60,7 @@ public class OrderService {
         this.couponService = couponService;
         this.pricingService = pricingService;
         this.notificationService = notificationService;
+        this.flags = flags;
     }
 
     /**
@@ -163,7 +167,9 @@ public class OrderService {
     @Transactional
     public OrderVO pay(LoginUser current, Long orderId) {
         OrderEntity order = getRequiredOwned(current, orderId);
-        if (order.getStatus() != OrderStatus.CREATED) {
+        // 【可注入缺陷 statusMachineBug】开启后跳过状态校验，允许对已取消/已支付订单支付。
+        // 这是供「状态机负向断言」验证的确定性缺陷：正常态应返回 40009。
+        if (!flags.isStatusMachineBug() && order.getStatus() != OrderStatus.CREATED) {
             throw new BusinessException(ResultCode.ORDER_STATUS_INVALID);
         }
         order.setStatus(OrderStatus.PAID);
