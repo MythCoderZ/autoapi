@@ -9,21 +9,19 @@ detector ──→ impact-analyzer ──┬──→ modeler ──────
 (源码→接口知识库)   (调用图/影响分析)  │     └──→ neg_modeler ───────┼──→ runner ──→ reports
                               │                          │     (engine 执行 / codegen 生成)
                               └──────────────────────────┘
-         ▲
-analyze-change-test-scope ──► change_context.json ──► impact-analyzer（change_driven 定向）
-(Git 变更影响分析，开源引入)
+                                   ▲
+                     变更来源：本地 Git range / GitHub PR URL
 ```
 
 
 | 子项目                          | 职责                                                                                                                    | 版本  |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----- |
 | `api-interface-detector`        | Spring Boot 源码 →`api_registry.json` 接口知识库（Controller/Service/Repository、Entity、鉴权、约束提取、OpenAPI 3.0） | 0.5.0 |
-| `api-impact-analyzer`           | 接口变更影响分析（ODG 调用图、breaking 判定、N1~N8 负向规则匹配、前端调用链交叉验证）                                   | 0.4.0 |
+| `api-impact-analyzer`           | 接口变更影响分析（ODG 调用图、breaking 判定、N1~N8 负向规则匹配、前端调用链交叉验证、GitHub PR 工作区准备与变更测试范围报告） | 0.4.0 |
 | `api-scenario-modeler`          | `enriched_registry.json` + `odg.json` → 正向场景 YAML（主链路/异常/Pairwise/functional）                               | 0.4.0 |
 | `api-negative-scenario-modeler` | `enriched_registry.json` + `odg.json` → 负向/回归场景 YAML（N1~N8 错误/边界/鉴权/回归传播）                            | 0.4.0 |
 | `api-scenario-runner`           | 场景执行（engine 模式，Python requests）+ Java TestNG 代码生成（codegen 模式）                                          | 0.6.0 |
 | `api-test-pipeline`             | 全链路编排（detector → analyzer → modeler ‖ neg_modeler → runner）+ 依赖就绪`bootstrap.py`                          | 0.5.0 |
-| `analyze-change-test-scope`     | Git 变更影响分析（开源引入，`change_context.json` 供 change_driven 定向）                                               | —    |
 | `project/mid-test-app`          | Spring Boot 被测示例应用 +`docker-compose` MySQL + 流水线产物示例                                                       | —    |
 
 > 各子项目均为独立 Python 包，版本号对齐各自 `pyproject.toml`。
@@ -132,9 +130,9 @@ python api-scenario-runner/scripts/codegen_runner.py --scenario ./out/modeler/sc
 
 #### 2. 影响分析 / 调用图 `api-impact-analyzer`
 
-**怎么描述触发**：基于接口知识库构建调用图和影响范围。
+**怎么描述触发**：基于接口知识库构建调用图和影响范围；也可以直接让它分析一次 Git 变更 / PR 该测什么。
 
-> 例："从刚才的接口知识库构建调用依赖图，并分析这次变更影响了哪些接口" / "对接口做增量对比，找出破坏性变更"
+> 例："从刚才的接口知识库构建调用依赖图，并分析这次变更影响了哪些接口" / "对接口做增量对比，找出破坏性变更" / "这个 PR 需要测哪些接口，输出影响范围"
 
 
 | 参数                  | 必填 | 说明                                                                                       |
@@ -145,6 +143,8 @@ python api-scenario-runner/scripts/codegen_runner.py --scenario ./out/modeler/sc
 | `git_diff_range`      | 否   | 变更驱动 raw 模式：Git commit range（如`HEAD~3..HEAD`），内部自动解析 diff                 |
 | `change_context_path` | 否   | 变更驱动 structured 模式：`change_context.json` 路径，提供后跳过 git diff 解析，扫描更精准 |
 | `repository_path`     | 否   | 仓库路径，执行 git 命令需要；默认 = detector 的 backend_path                               |
+
+> **变更测试范围报告（可选）**：同一 skill 的 Step 6 可把 ODG/调用图/change_context 落成可评审的测试清单——无需求输入走 Mode A（仅变更），有需求/验收标准走 Mode B（需求对照），每条测试项带 P0/P1/P2 与证据。GitHub PR 直接给 PR URL，由 `scripts/prepare_pr_workspace.py` 准备安全 detached worktree。
 
 #### 3. 正向场景建模 `api-scenario-modeler`
 
@@ -197,22 +197,7 @@ python api-scenario-runner/scripts/codegen_runner.py --scenario ./out/modeler/sc
 | `framework`     | 否   | codegen 专用：Java 框架后端 id，由`codegen/backends/*/backend.yaml` 动态发现；当前内置 `restassured_testng`。**要套用公司规范时，新建 `codegen/backends/<你的framework_id>/` 目录即可** |
 | `db_config`     | 否   | DB 连接配置，仅当场景含 db_asserts 时需要                                                                                                                                               |
 
-#### 6. 变更范围分析 `analyze-change-test-scope`
-
-**怎么描述触发**：让 Agent 分析一次 Git 变更影响哪些接口。
-
-> 例："分析这次提交影响了哪些接口" / "对比 main 和 feature/x 的变更，输出影响范围" / "这个 PR 需要测哪些接口"
-
-> 本 skill 的 SKILL.md 未用 `inputs:` 声明参数，而是以自然语言约定方式触发。Agent 会从你的描述中提取以下信息：
-
-
-| 信息     | 必填 | 说明                                                                                     |
-| -------- | ---- | ---------------------------------------------------------------------------------------- |
-| 仓库路径 | 是   | Git 仓库所在位置                                                                         |
-| 变更来源 | 否   | 默认分析已暂存+未暂存的变更；可指定"已暂存变更"/"某个 commit"/"某范围"/"PR"              |
-| 需求文档 | 否   | 提供后走**需求对齐模式**（对照需求与实现找缺失/冲突/多余）；不提供则走**仅变更分析模式** |
-
-#### 7. 一键全链路 `api-test-pipeline`
+#### 6. 一键全链路 `api-test-pipeline`
 
 **怎么描述触发**：让 Agent 走完整流水线。这是**唯一单一入口点**——只需描述需求和后端路径，其余参数由流水线自动拆解注入到 5 个底层 skill。
 
@@ -354,11 +339,11 @@ python api-scenario-runner/scripts/codegen_runner.py --scenario ./out/modeler/sc
 
 **codegen 模式**：场景 YAML → Java TestNG 工程（`restassured_testng` 后端可插拔），含 `SelfHealHelper.java.tpl` 实现同样的自愈逻辑，`mvn test` 可跑。
 
-### 6. 变更驱动：为什么测这些（analyze-change-test-scope + impact-analyzer）
+### 6. 变更驱动：为什么测这些（api-impact-analyzer）
 
-`change_driven` 模式先由 `analyze-change-test-scope` 做 Git diff 影响分析，产出 `change_context.json`（changed_files / api_references / changed_tables / breaking_changes）。impact-analyzer 据此：
+`change_driven` 模式由 `api-impact-analyzer` 解析 Git diff（或复用外部 structured `change_context.json`），产出 `change_context.json`（changed_files / changed_symbols / api_references / lightweight_call_graph）。它据此：
 
-- **定向**：只扫描变更涉及的 Controller（focus_files），按 [change-to-test-heuristics.md](file:///f:/project/UI/mid/API/api-impact-analyzer/patterns/change-to-test-heuristics.md) 的 H1~H11 信号映射为待测 step（H1 契约变化→兼容验证、H2 Service 变更→调用链正反路径、H3 Entity→迁移验证、H4 Security→四角色、H11 状态机→非法迁移+幂等）。
+- **定向**：detector 仍全量扫描 registry（保证反向调用图传播不断裂），analyzer 只把变更波及的接口收窄为 focus；按 [change-to-test-heuristics.md](file:///f:/project/UI/mid/API/skills/api-impact-analyzer/patterns/change-to-test-heuristics.md) 的 H1~H11 信号映射为待测 step（H1 契约变化→兼容验证、H2 Service 变更→调用链正反路径、H3 Entity→迁移验证、H4 Security→四角色、H11 状态机→非法迁移+幂等）。
 - **breaking 判定**：移除接口/新增必填字段/auth 规则变化 → R9 自动修正场景。
 - **场景编排顺序**：Security/setup → 变更接口正向 → 负向 → 上游 caller 回归（按调用图 depth 升序）→ DB schema 迁移 → cleanup。
 
