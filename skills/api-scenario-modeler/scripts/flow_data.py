@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -22,6 +23,24 @@ from flow_chain import normalize_path, split_endpoint
 log = logging.getLogger("flow_data")
 
 MAX_SAMPLES = 500
+
+
+def singular_key(token: str) -> str:
+    """轻量单数化（表名/实体名归一），替代 `rstrip("s")` 的多 s 误删。
+
+    `status` / `class` / `address` 这类词尾的 s 不属于复数，必须原样保留；
+    仅处理常见复数后缀（ies / ses / xes / ches / shes / 单个 s）。
+    """
+    t = (token or "").lower()
+    if not t:
+        return t
+    if t.endswith("ies") and len(t) > 3:
+        return t[:-3] + "y"
+    if t.endswith(("ses", "xes", "ches", "shes")):
+        return t[:-2]
+    if t.endswith("s") and not t.endswith(("ss", "us", "is")) and len(t) > 1:
+        return t[:-1]
+    return t
 
 # ── P1-10：复用执行器的统一脱敏规则（engine/redact.py），避免复制规则漂移 ──
 _REDACT_MOD = None
@@ -235,21 +254,40 @@ def load_har_sequences(*paths: str | None, limit: int = 10) -> list[dict]:
     return sequences
 
 
+_FLOW_DATA_CACHE: dict[str, tuple[float, int, dict]] = {}
+
+
 def load_flow_data(path: str | None) -> dict[str, Any]:
-    """读取用户维护的 flow_data.yaml（只读，不回写）。"""
-    if not path or not Path(path).is_file():
+    """读取用户维护的 flow_data.yaml（只读，不回写）。
+
+    P2：按 (绝对路径, mtime, size) 缓存解析结果，避免每个请求/每个接口都重读 YAML；
+    返回深拷贝，防止调用方修改污染缓存。
+    """
+    if not path:
+        return {}
+    p = Path(path)
+    if not p.is_file():
         return {}
     try:
-        raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+        stat = p.stat()
+    except OSError:
+        return {}
+    key = str(p.resolve())
+    cached = _FLOW_DATA_CACHE.get(key)
+    if cached and cached[0] == stat.st_mtime and cached[1] == stat.st_size:
+        return copy.deepcopy(cached[2])
+    try:
+        raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError) as exc:
         log.warning("flow_data 读取失败 %s: %s", path, exc)
         return {}
     if not isinstance(raw, dict):
         return {}
     values = raw.get("values")
-    if isinstance(values, dict):
-        return values
-    return {k: v for k, v in raw.items() if k not in ("version", "user_input_required")}
+    data = values if isinstance(values, dict) else {
+        k: v for k, v in raw.items() if k not in ("version", "user_input_required")}
+    _FLOW_DATA_CACHE[key] = (stat.st_mtime, stat.st_size, data)
+    return copy.deepcopy(data)
 
 
 # ── 只读数据解析（flow_db.yaml 模板 / 代码枚举 / 样本） ──────────────────────
@@ -454,8 +492,8 @@ def resolve_values(step_interfaces: list[dict], registry: dict,
             (reads if op in ("SELECT", "READ") else others).append(table)
         def score(t: str) -> int:
             low = t.lower()
-            return 0 if entity and (low == entity or low.rstrip("s") == entity.rstrip("s")
-                                    or entity.rstrip("s") == low.rstrip("s")) else 1
+            # B9：用单数化比较，避免 rstrip("s") 把 status→statu、class→clas 误判
+            return 0 if entity and (low == entity or singular_key(low) == singular_key(entity)) else 1
         return sorted(dict.fromkeys(reads), key=score) + sorted(dict.fromkeys(others), key=score)
 
     try:
@@ -511,8 +549,8 @@ def resolve_values(step_interfaces: list[dict], registry: dict,
         if conn is not None:
             try:
                 conn.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("关闭 DB 连接失败（忽略）: %s", exc)
 
     stats["resolved"] = len(rows)
     return {"resolutions": resolutions, "data_resolutions": rows, "stats": stats}

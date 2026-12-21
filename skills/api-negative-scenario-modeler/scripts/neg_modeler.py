@@ -3,7 +3,6 @@
 
 用法:
     python neg_modeler.py --registry enriched_registry.json --odg odg.json --output out_dir
-            [--base-scenarios modeler_scenarios_dir]
             [--change-context cc.json] [--focus "POST /api/users/*"]
 
 产出: scenarios/negative/*.yaml  scenarios/regression/*.yaml  negative_injection_report.md
@@ -26,15 +25,18 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s  %(message)s")
 log = logging.getLogger("neg_modeler")
 
 # 环境依赖校验：bootstrap 位于 api-test-pipeline/（编排层），子项目单独运行也引用之。
+# 与 modeler 一致：导入期不 sys.exit（会杀掉导入方），只记录标志，由 main() 以 rc=3 退出。
+_DEPS_OK = True
 try:
     _root = Path(__file__).resolve().parent.parent.parent  # API 根
     sys.path.insert(0, str(_root / "api-test-pipeline"))
     from bootstrap import ensure_deps
     if not ensure_deps():
         log.error("核心依赖缺失且自动安装失败，请手动安装：pip install PyYAML")
-        sys.exit(3)
+        _DEPS_OK = False
 except ImportError:
     log.error("bootstrap 缺失，无法校验依赖；请确认 api-test-pipeline 包含 bootstrap.py")
+    _DEPS_OK = False
 
 
 def _load_json(fp: str) -> dict:
@@ -74,13 +76,40 @@ def _split_endpoint(endpoint: str) -> tuple[str, str]:
 
 # ── 核心: 为每个接口生成 N1~N8 负向场景 ─────────────────────────────
 
+def _call_graph_edges(odg: dict | None) -> list[dict]:
+    """统一调用图边来源：优先 odg.lightweight_call_graph.edges，缺失时回退 odg.edges。
+
+    历史上 focus 上游扩展读 odg.edges、回归场景读 lightweight_call_graph.edges，
+    odg.json 只带其中一种时两者结论不一致（回归无边、focus 却能扩展），这里统一。
+    """
+    odg = odg or {}
+    edges = (odg.get("lightweight_call_graph") or {}).get("edges") or []
+    if not edges:
+        edges = odg.get("edges") or []
+    return edges
+
+
+def _focus_regex(pattern: str) -> "re.Pattern[str] | None":
+    """编译 focus 模式；非法正则返回 None，调用方退化为字面量子串匹配。"""
+    try:
+        return re.compile(pattern)
+    except re.error as exc:
+        log.warning("  focus 模式不是合法正则，按字面量匹配: %s (%s)", pattern, exc)
+        return None
+
+
 def build_negative_scenarios(registry: dict, odg: dict,
                              focus_apis: list[str] | None) -> tuple[list[dict], list[dict]]:
     """返回 (negative_scenarios, regression_scenarios)。"""
     intfs = registry["interfaces"]
     if focus_apis:
         focus_set = set(focus_apis)
-        intfs = [i for i in intfs if i["id"] in focus_set or any(re.search(p, i["id"]) for p in focus_apis)]
+        patterns = [(raw, _focus_regex(raw)) for raw in focus_apis]
+        intfs = [
+            i for i in intfs
+            if i["id"] in focus_set
+            or any((rx.search(i["id"]) if rx else raw in i["id"]) for raw, rx in patterns)
+        ]
 
     negative_scenarios = []
     regression_scenarios = []
@@ -90,8 +119,7 @@ def build_negative_scenarios(registry: dict, odg: dict,
         if neg_sc:
             negative_scenarios.append(neg_sc)
 
-    call_graph = odg.get("lightweight_call_graph", {})
-    edges = call_graph.get("edges", [])
+    edges = _call_graph_edges(odg)
     for intf in intfs:
         reg_sc = _build_interface_regression_scenario(intf, edges, registry)
         if reg_sc:
@@ -638,10 +666,9 @@ def _applicability_for_rule(rule_code: str, registry: dict | None = None) -> str
     return "reproducible"
 
 
-def _build_negative_step(intf: dict, nr: dict, idx: int, registry: dict) -> dict:
+def _negative_step_target(intf: dict, nr: dict) -> tuple[str, bool, str, list]:
+    """解析负向 step 的目标方法/路径与可用 body 字段（含路径参数替换）。"""
     rule_code = nr.get("rule", "N?")
-    desc = nr.get("description", rule_code)
-    expected_status = nr.get("expected_status", 400)
     m_override = nr.get("method_override")
     p_override = nr.get("param_override", {})
 
@@ -669,6 +696,15 @@ def _build_negative_step(intf: dict, nr: dict, idx: int, registry: dict) -> dict
         path = re.sub(r"\{" + re.escape(pname) + r"(?::[^}]*)?\}", replacement, path)
     # 仍残留未声明的占位符（如 override path）时也替换；跳过已是 ${...} 的部分
     path = re.sub(r"(?<!\$)\{(\w+)\}", r"${\1}", path)
+    return method, body_allowed, path, body_fields
+
+
+def _negative_step_skeleton(intf: dict, nr: dict, idx: int, registry: dict,
+                            method: str, path: str) -> dict:
+    """构造负向 step 的骨架与通用字段（名称/方法/路径/断言/风险等级/标签等）。"""
+    rule_code = nr.get("rule", "N?")
+    desc = nr.get("description", rule_code)
+    expected_status = nr.get("expected_status", 400)
 
     step = {
         "name": f"neg_{rule_code}_{idx}",
@@ -705,81 +741,97 @@ def _build_negative_step(intf: dict, nr: dict, idx: int, registry: dict) -> dict
     # N8_001: 直接以"未注册方法"发送，验证服务端对不支持方法返回 4xx/业务错误。
     # 不再使用 X-HTTP-Method-Override 头 —— Spring 默认不启用 HiddenHttpMethodFilter，
     # 该头会被忽略导致请求等价于原方法正常调用（假成功），无法测到"方法不支持"。
-    # step["method"] 已在上面设为 m_override（未注册方法），此处无需回退或附加头。
+    # step["method"] 已由 _negative_step_target 设为 m_override（未注册方法），
+    # 此处无需回退或附加头。
+    return step
 
-    # P2-2: 鉴权类规则判定解耦 —— 优先读显式 is_auth_rule 元数据（由 analyzer/
-    # detector 在规则构造时写入），仅对历史/外部规则回退到 N2 前缀匹配，避免
-    # 字符串前缀耦合导致 N2 子规则号变动时误注入合法 token（未授权前提失效）。
-    has_auth_rule = _is_auth_rule(nr)
-    has_body_rule = nr.get("rule", "") in ("N3_001", "N3_002", "N7_001", "N9_001")
-    missing_body_rule = nr.get("rule", "") in ("N1_001", "N3_003", "N7_002")
-    # Z3：N1_004 —— 字段存在但值为空串/空白串（与"缺失字段"分开构造）
-    blank_rule = nr.get("rule") == "N1_004"
-    # N8_001 方法不支持：请求体形态无关，保持最小 body 即可
-    method_override_rule = nr.get("rule") == "N8_001"
 
-    if intf.get("auth_required") and not has_auth_rule:
-        step["auth_ref"] = "auto_token"
+def _negative_body_for_body_rule(nr: dict, body_fields: list) -> tuple[object, str | None]:
+    """has_body_rule 族（N3/N7/N9）的请求体构造，返回 (body, Content-Type 覆盖值)。"""
+    rule = nr.get("rule")
+    if rule == "N3_002":
+        return "{invalid json", None
+    if rule == "N7_001":
+        # 请求体过大：应基于真实 body 字段放大，而非塞入未知字段 data。
+        # 优先用接口第一个 body 字段承载大 payload，未知字段会被 Jackson
+        # 忽略导致"过大"前提失效。若服务端未配置请求体大小上限，此规则
+        # 无法确定性触发（见 _is_rule_applicable 对 N7_001 的处理）。
+        return _large_payload_body(body_fields), None
+    if rule == "N3_001":
+        # 类型错误：必须对已知字段传错误类型。未知字段 {invalid:true} 会被
+        # Jackson 忽略（未配置 FAIL_ON_UNKNOWN_PROPERTIES），服务端仍成功，
+        # 属假失败。这里对能触发反序列化失败的字段传错误类型值。
+        vf = _pick_type_violation_field(body_fields)
+        if vf:
+            return {vf.get("json_name") or vf.get("name"): _wrong_value_for_field(vf)}, None
+        # 无严格字段（全 String）则 N3_001 不适用，_is_rule_applicable
+        # 已过滤；此处兜底用首个字段列表值，Jackson 拒绝 list→String。
+        first = body_fields[0] if body_fields else {}
+        jn = first.get("json_name") or first.get("name") or "value"
+        return {jn: [1, 2, 3]}, None
+    if rule == "N9_001":
+        # Content-Type 与 body 不匹配：发送合法 JSON 体但声明 text/plain，
+        # 断言服务端因媒体类型不支持而拒绝（415/400）。
+        return _minimal_valid_body(body_fields), "text/plain"
+    return {}, None
 
+
+def _apply_negative_step_body(step: dict, intf: dict, nr: dict,
+                              body_allowed: bool, body_fields: list) -> None:
+    """按规则族填充负向 step 的请求体（body）及相关请求头。"""
     # P2-3: GET/DELETE 不生成 body
-    if body_allowed:
-        if blank_rule:
-            # Z3：字段照常出现，仅把值置为空串/空白串，命中"存在但空白"的拒绝分支
-            blank_body: dict = {}
-            for tgt in nr.get("blank_fields") or []:
-                fname = tgt.get("field") if isinstance(tgt, dict) else str(tgt)
-                if fname:
-                    blank_body[fname] = nr.get("blank_value", "")
-            step["request"]["body"] = blank_body
-        elif has_body_rule:
-            if nr.get("rule") == "N3_002":
-                step["request"]["body"] = "{invalid json"
-            elif nr.get("rule") == "N7_001":
-                # 请求体过大：应基于真实 body 字段放大，而非塞入未知字段 data。
-                # 优先用接口第一个 body 字段承载大 payload，未知字段会被 Jackson
-                # 忽略导致"过大"前提失效。若服务端未配置请求体大小上限，此规则
-                # 无法确定性触发（见 _is_rule_applicable 对 N7_001 的处理）。
-                step["request"]["body"] = _large_payload_body(body_fields)
-            elif nr.get("rule") == "N3_001":
-                # 类型错误：必须对已知字段传错误类型。未知字段 {invalid:true} 会被
-                # Jackson 忽略（未配置 FAIL_ON_UNKNOWN_PROPERTIES），服务端仍成功，
-                # 属假失败。这里对能触发反序列化失败的字段传错误类型值。
-                vf = _pick_type_violation_field(body_fields)
-                if vf:
-                    step["request"]["body"] = {vf.get("json_name") or vf.get("name"): _wrong_value_for_field(vf)}
-                else:
-                    # 无严格字段（全 String）则 N3_001 不适用，_is_rule_applicable
-                    # 已过滤；此处兜底用首个字段列表值，Jackson 拒绝 list→String。
-                    first = body_fields[0] if body_fields else {}
-                    jn = first.get("json_name") or first.get("name") or "value"
-                    step["request"]["body"] = {jn: [1, 2, 3]}
-            elif nr.get("rule") == "N9_001":
-                # Content-Type 与 body 不匹配：发送合法 JSON 体但声明 text/plain，
-                # 断言服务端因媒体类型不支持而拒绝（415/400）。
-                step["request"]["headers"]["Content-Type"] = "text/plain"
-                step["request"]["body"] = _minimal_valid_body(body_fields)
-            else:
-                step["request"]["body"] = {}
-        elif missing_body_rule:
-            # 缺失/空 body 类规则：body 置空（或缺失），触发"无 body"拒绝
-            step["request"]["body"] = None
-        elif method_override_rule:
-            # N8_001 方法不支持：method 已直接改为未注册方法，请求体形态无关，
-            # 保持最小 body（空对象）即可，目的是验证服务端对不支持的方法返回拒绝。
+    if not body_allowed:
+        return
+    rule = nr.get("rule", "")
+    if rule == "N1_004":
+        # Z3：字段照常出现，仅把值置为空串/空白串，命中"存在但空白"的拒绝分支
+        blank_body: dict = {}
+        for tgt in nr.get("blank_fields") or []:
+            fname = tgt.get("field") if isinstance(tgt, dict) else str(tgt)
+            if fname:
+                blank_body[fname] = nr.get("blank_value", "")
+        step["request"]["body"] = blank_body
+    elif rule in ("N3_001", "N3_002", "N7_001", "N9_001"):
+        body, content_type = _negative_body_for_body_rule(nr, body_fields)
+        if content_type:
+            step["request"]["headers"]["Content-Type"] = content_type
+        step["request"]["body"] = body
+    elif rule in ("N1_001", "N3_003", "N7_002"):
+        # 缺失/空 body 类规则：body 置空（或缺失），触发"无 body"拒绝
+        step["request"]["body"] = None
+    elif rule == "N8_001":
+        # N8_001 方法不支持：method 已直接改为未注册方法，请求体形态无关，
+        # 保持最小 body（空对象）即可，目的是验证服务端对不支持的方法返回拒绝。
+        step["request"]["body"] = {}
+    elif intf["request"].get("body_type"):
+        if rule == "N3_003":
+            del step["request"]["headers"]["Content-Type"]
+            step["request"]["headers"]["Accept"] = "text/plain"
+        else:
             step["request"]["body"] = {}
-        elif intf["request"].get("body_type"):
-            if nr.get("rule") == "N3_003":
-                del step["request"]["headers"]["Content-Type"]
-                step["request"]["headers"]["Accept"] = "text/plain"
-            else:
-                step["request"]["body"] = {}
 
-    # pro H：N10_001 必选请求头缺失 —— 从请求头中移除该必填头
+
+def _apply_negative_step_header_break(step: dict, nr: dict) -> None:
+    """pro H：N10_001 必选请求头缺失 —— 从请求头中移除该必填头。"""
     if nr.get("rule") == "N10_001":
         missing = nr.get("missing_header")
         if missing:
             step["request"]["headers"].pop(missing, None)
 
+
+def _build_negative_step(intf: dict, nr: dict, idx: int, registry: dict) -> dict:
+    """负向 step 构造入口：目标解析 → 骨架与通用字段 → 鉴权注入 → body → 请求头破坏。"""
+    method, body_allowed, path, body_fields = _negative_step_target(intf, nr)
+    step = _negative_step_skeleton(intf, nr, idx, registry, method, path)
+
+    # P2-2: 鉴权类规则判定解耦 —— 优先读显式 is_auth_rule 元数据（由 analyzer/
+    # detector 在规则构造时写入），仅对历史/外部规则回退到 N2 前缀匹配，避免
+    # 字符串前缀耦合导致 N2 子规则号变动时误注入合法 token（未授权前提失效）。
+    if intf.get("auth_required") and not _is_auth_rule(nr):
+        step["auth_ref"] = "auto_token"
+
+    _apply_negative_step_body(step, intf, nr, body_allowed, body_fields)
+    _apply_negative_step_header_break(step, nr)
     return step
 
 
@@ -999,7 +1051,7 @@ def _default_regression_status(method: str, registry: dict | None = None) -> int
 _OWASP_API_TOP10 = {
     "API1": "Broken Object Level Authorization (BOLA)",
     "API2": "Broken Authentication",
-    "API3": "Broken Object Property Level Authorization (BFLA)",
+    "API3": "Broken Object Property Level Authorization",
     "API4": "Unrestricted Resource Consumption",
     "API5": "Broken Function Level Authorization (BFLA)",
     "API6": "Unrestricted Access to Sensitive Business Flows",
@@ -1009,16 +1061,56 @@ _OWASP_API_TOP10 = {
     "API10": "Unsafe Consumption of APIs",
 }
 
+# B7：按 OWASP API Security Top 10 (2023) 语义重映射。
+# 旧表把 N1（参数校验）/N3（类型错误）错挂到 API7（SSRF），并把 API3/API5 描述混为
+# 同一个 BFLA；这里按"参数/属性校验 → API3、鉴权 → API2、功能级越权 → API5、
+# 资源归属 → API1、请求体/资源消耗 → API4、协议/头/Content-Type → API8"修正。
 _N_RULE_TO_OWASP: dict[str, list[str]] = {
-    "N1": ["API7"],
-    "N2": ["API2", "API5"],
-    "N3": ["API7"],
+    "N1": ["API3"],
+    "N2": ["API2"],
+    "N3": ["API3"],
     "N4": ["API8"],
     "N5": ["API1"],
     "N6": ["API1", "API5"],
     "N7": ["API4"],
-    "N8": ["API8"],
+    "N8": ["API5", "API8"],
+    "N9": ["API8"],
+    "N10": ["API8"],
 }
+
+
+def _registry_rule_hits(registry: dict) -> set[tuple[str, str]]:
+    return {
+        (intf.get("id", ""), (nr or {}).get("rule", ""))
+        for intf in registry.get("interfaces", []) or []
+        for nr in intf.get("negative_scenarios", []) or []
+        if (nr or {}).get("rule")
+    }
+
+
+def _landed_rule_hits(negative_scenarios: list[dict]) -> set[tuple[str, str]]:
+    """从最终负向场景 step 的 tags 提取已落地 (接口, 规则) 命中。"""
+    hits: set[tuple[str, str]] = set()
+    for sc in negative_scenarios or []:
+        for st in (sc or {}).get("steps") or []:
+            if not isinstance(st, dict):
+                continue
+            api_id = st.get("_api_id") or st.get("api_id")
+            rule = next((str(t) for t in (st.get("tags") or [])
+                         if re.match(r"^N\d", str(t))), "")
+            if api_id and rule:
+                hits.add((api_id, rule))
+    return hits
+
+
+def _collect_rule_hits(registry: dict, negative_scenarios: list[dict]) -> list[tuple[str, str]]:
+    """B6：优先以最终生效的负向场景为准，避免"统计 698 条规则、实际只生成 287 步"的脱节。
+
+    有场景产物时用场景标签（含注入的 N7_EXC_* / N9 / N10 / N1_004）；
+    无场景产物（如仅清单模式）时回退到 registry 规则。
+    """
+    landed = _landed_rule_hits(negative_scenarios)
+    return sorted(landed or _registry_rule_hits(registry))
 
 
 def generate_traceability_matrix(registry: dict, negative_scenarios: list[dict]) -> dict:
@@ -1027,15 +1119,14 @@ def generate_traceability_matrix(registry: dict, negative_scenarios: list[dict])
     for n_prefix, owasp_codes in _N_RULE_TO_OWASP.items():
         matrix[n_prefix] = {oc: [] for oc in owasp_codes}
 
-    for intf in registry["interfaces"]:
-        intf_id = intf["id"]
-        for nr in intf.get("negative_scenarios", []):
-            rule = nr.get("rule", "")
-            for n_prefix, owasp_codes in _N_RULE_TO_OWASP.items():
-                if rule.startswith(n_prefix):
-                    for oc in owasp_codes:
-                        if intf_id not in matrix[n_prefix][oc]:
-                            matrix[n_prefix][oc].append(intf_id)
+    rule_hits = _collect_rule_hits(registry, negative_scenarios)
+    injected_hits = len(_landed_rule_hits(negative_scenarios) - _registry_rule_hits(registry))
+    for intf_id, rule in rule_hits:
+        for n_prefix, owasp_codes in _N_RULE_TO_OWASP.items():
+            if rule.startswith(n_prefix):
+                for oc in owasp_codes:
+                    if intf_id not in matrix[n_prefix][oc]:
+                        matrix[n_prefix][oc].append(intf_id)
 
     coverage: dict[str, int] = {}
     for oc in _OWASP_API_TOP10:
@@ -1051,6 +1142,8 @@ def generate_traceability_matrix(registry: dict, negative_scenarios: list[dict])
         "matrix": matrix,
         "coverage_per_owasp": coverage,
         "total_interfaces": len(registry["interfaces"]),
+        "total_rule_hits": len(rule_hits),
+        "injected_rule_hits": injected_hits,
         "generated_from": "api-negative-scenario-modeler",
     }
 
@@ -1086,30 +1179,42 @@ def render_traceability_md(traceability: dict) -> str:
 def generate_injection_report(registry: dict, negative_scenarios: list[dict],
                                traceability: dict | None = None) -> str:
     total_intfs = len(registry["interfaces"])
-    total_neg_rules = sum(len(i.get("negative_scenarios", [])) for i in registry["interfaces"])
+    # B6：统计口径以最终生效规则为准（含 _inject_* 注入规则），与产物对齐
+    rule_hits = _collect_rule_hits(registry, negative_scenarios)
+    total_neg_rules = len(rule_hits)
+    landed = _landed_rule_hits(negative_scenarios)
+    registry_hits = _registry_rule_hits(registry)
+    # B6：registry 存在重复接口条目时场景会重复生成同一 scenario_id（落盘互相覆盖），
+    # 统计必须按 scenario_id 去重，否则"步骤数/文件数"与磁盘产物对不上。
+    unique_scenes: dict[str, dict] = {}
+    for sc in negative_scenarios or []:
+        unique_scenes.setdefault(sc.get("scenario_id"), sc)
+    steps_total = sum(len(sc.get("steps") or []) for sc in unique_scenes.values())
     rules_by_code: dict[str, int] = {}
-    for i in registry["interfaces"]:
-        for nr in i.get("negative_scenarios", []):
-            code = nr.get("rule", "?")
-            rules_by_code[code] = rules_by_code.get(code, 0) + 1
+    for _intf_id, code in rule_hits:
+        code = code or "?"
+        rules_by_code[code] = rules_by_code.get(code, 0) + 1
 
     lines = [
         "# 负向场景注入报告\n",
         f"- 接口总数: {total_intfs}",
-        f"- 负向规则总数: {total_neg_rules}",
+        f"- 注册表规则命中（去重）: {len(registry_hits)}",
+        f"- 已落地规则命中: {len(landed)}（负向步骤 {steps_total} 条，含注入规则 N7_EXC_*/N9/N10/N1_004）",
+        f"- 注入规则命中（注册表之外）: {len(landed - registry_hits)}",
         f"- 平均每接口: {total_neg_rules / max(total_intfs, 1):.1f}",
-        f"- 产出负向场景文件: {len(negative_scenarios)}\n",
-        "## N1~N8 规则分布\n",
+        f"- 产出负向场景文件: {len(unique_scenes)}\n",
+        "## N1~N10 规则分布\n",
     ]
     for code, count in sorted(rules_by_code.items()):
         lines.append(f"- {code}: {count} 次")
     lines.append("\n## 接口级负向清单\n")
-    for i in registry["interfaces"]:
-        negs = i.get("negative_scenarios", [])
-        if negs:
-            lines.append(f"\n### {i['id']}\n")
-            for nr in negs:
-                lines.append(f"- [{nr['rule']}] {nr.get('description', '')} → expect {nr.get('expected_status')} (evidence={nr.get('evidence_kind', '?')})")
+    by_intf: dict[str, list[str]] = {}
+    for intf_id, code in rule_hits:
+        by_intf.setdefault(intf_id, []).append(code)
+    for intf_id in sorted(by_intf):
+        lines.append(f"\n### {intf_id}\n")
+        for code in sorted(set(by_intf[intf_id])):
+            lines.append(f"- [{code}]")
 
     if traceability:
         lines.append("\n## OWASP TRACEABILITY 摘要\n")
@@ -1138,11 +1243,15 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="api-negative-scenario-modeler v5")
     ap.add_argument("--registry", required=True, help="enriched_registry.json")
     ap.add_argument("--odg", required=True, help="odg.json")
-    ap.add_argument("--base-scenarios", default=None, help="modeler 已产出的正向场景目录")
     ap.add_argument("--change-context", default=None, help="change_context.json")
     ap.add_argument("--focus", default=None, help="聚焦接口")
     ap.add_argument("--output", required=True, help="输出目录")
     args = ap.parse_args()
+
+    # 依赖门禁（rc=3）：导入期只记录标志，这里统一退出
+    if not _DEPS_OK:
+        log.error("依赖校验未通过，终止负向建模（rc=3）")
+        return 3
 
     out_dir = Path(args.output)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1164,8 +1273,10 @@ def main() -> int:
     # 确保回归场景能覆盖"改了 A → 调 A 的 B 也要回归"。全量模式（无 change_context.api_references）跳过。
     if change_context and change_context.get("api_references"):
         change_set = set(change_context["api_references"])
+        # 与回归场景共用同一份调用图边，避免两处数据源不一致
+        odg_edges = _call_graph_edges(odg)
         caller_ids: set[str] = set()
-        for edge in (odg or {}).get("edges", []):
+        for edge in odg_edges:
             if edge.get("to") in change_set:
                 caller_ids.add(edge.get("from"))
         caller_ids.discard(None)
@@ -1175,7 +1286,7 @@ def main() -> int:
             if r.get("source") == "direct"
         } or change_set
         direct_callers: set[str] = set()
-        for edge in (odg or {}).get("edges", []):
+        for edge in odg_edges:
             if edge.get("to") in direct_only:
                 direct_callers.add(edge.get("from"))
         direct_callers.discard(None)
@@ -1191,6 +1302,21 @@ def main() -> int:
 
     log.info("构建负向 + 回归场景")
     negative, regression = build_negative_scenarios(registry, odg, focus_apis)
+
+    def _unique_by_id(scenes: list[dict]) -> list[dict]:
+        """B6：registry 重复接口会生成同 scenario_id 的重复场景，落盘只需一次。"""
+        seen: set[str] = set()
+        unique: list[dict] = []
+        for sc in scenes:
+            sid = str(sc.get("scenario_id") or "")
+            if sid in seen:
+                continue
+            seen.add(sid)
+            unique.append(sc)
+        return unique
+
+    negative = _unique_by_id(negative)
+    regression = _unique_by_id(regression)
 
     for sc in negative:
         fp = negative_dir / f"{sc['scenario_id']}.yaml"

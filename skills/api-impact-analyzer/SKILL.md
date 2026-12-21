@@ -71,7 +71,7 @@ version: "5.0"
 运行 `scripts/collect_repository_impact.py`，产出跨符号调用关系。映射到 ODG 新边类型：
 - `caller_propagation`：上游调用者 → 变更接口
 - `shared_method`：共享方法 → 所有消费者
-- `dependency-injected`：`@Autowired` / `@Resource` / `@Inject` 字段注入与构造器注入（修复「仅被注入的 Service 变更时 Controller 漏检」）
+- `dependency-injected`：`@Autowired` / `@Resource` / `@Inject` 字段注入与构造器注入（修复「仅被注入的 Service 变更时 Controller 漏检」）。该边由 `collect_repository_impact.py` 产出，记录在 `change_context.lightweight_call_graph.edges`（`type=dependency-injected`），用于间接影响追溯
 - 新节点类型：`external` / `setup` / `cleanup`
 
 ### Step 3：负向场景规则匹配

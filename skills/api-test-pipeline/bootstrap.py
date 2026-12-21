@@ -3,7 +3,8 @@
 api-test-pipeline 是流水线编排入口，在**项目开始前**完成环境就绪检查：
 
   1. 检查关键运行时依赖是否齐全；
-  2. 缺失的依赖**默认自动安装**（`auto_install=True`），安装成功后重试导入；
+  2. 缺失的依赖默认自动安装（本地 `auto_install=True`）；CI（`CI=true`）或
+     `API_PIPELINE_NO_AUTO_INSTALL=1` 时默认只校验不安装，可用参数显式覆盖；
   3. 自动安装失败：硬性依赖报错并返回 False（orchestrator 应退出）；可选依赖仅告警降级。
 
 策略说明：早期设计是「缺失即明确报错、不做任何自动 pip install」。用户要求
@@ -21,11 +22,27 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
 import subprocess
 import sys
 from typing import Iterable
 
 log = logging.getLogger("bootstrap")
+
+
+def auto_install_default() -> bool:
+    """S7：默认是否自动安装依赖。
+
+    用户明确要求"项目开始前环境检查、缺失自动安装"，因此本地默认开启；
+    但 CI / 受限环境不得静默联网装包，故以下情况默认关闭（可由显式参数覆盖）：
+      - 环境变量 `API_PIPELINE_NO_AUTO_INSTALL=1/true/yes`
+      - 环境变量 `CI=true/1`（大多数 CI 平台内置）
+    """
+    if os.environ.get("API_PIPELINE_NO_AUTO_INSTALL", "").lower() in ("1", "true", "yes"):
+        return False
+    if os.environ.get("CI", "").lower() in ("1", "true", "yes"):
+        return False
+    return True
 
 # 硬性运行时依赖（缺失必须解决）：pipeline 主链路执行所需。
 # 仅列所有模块共同必需的最小集（yaml 被 detector/modeler/neg_modeler/
@@ -114,18 +131,23 @@ def ensure_deps(optional: Iterable[str] | None = None,
                 *,
                 require_http: bool = False,
                 require_db: bool = False,
-                auto_install: bool = True) -> bool:
-    """校验运行时依赖，缺失时默认自动安装。
+                auto_install: bool | None = None) -> bool:
+    """校验运行时依赖，缺失时按 auto_install 决定是否自动安装。
 
     Args:
         optional: 可选的增强依赖模块名列表（缺失仅告警，不中断）。
         require_http: 需要 HTTP 客户端（requests）与 schema 校验（jsonschema）。
         require_db: 需要数据库驱动（PyMySQL/psycopg2，至少一种可用即可）。
-        auto_install: 缺失依赖是否自动 `pip install`（默认 True；CI/生产可关）。
+        auto_install: 缺失依赖是否自动 `pip install`；None 表示按
+            `auto_install_default()` 判定（本地默认开、CI 默认关）。
     Returns:
         True 表示所有硬性依赖齐全（自动安装成功或原本就有）；
         False 表示存在硬性依赖缺失且自动安装失败（调用方应退出）。
     """
+    if auto_install is None:
+        auto_install = auto_install_default()
+        if not auto_install:
+            log.info("自动安装已关闭（CI / API_PIPELINE_NO_AUTO_INSTALL）→ 仅校验依赖")
     hard_missing = _check(_CORE_REQUIRED, hard=True, tag="核心", auto_install=auto_install)
     hard_missing += _check(_EXECUTOR_REQUIRED, hard=require_http, tag="执行器",
                            auto_install=auto_install)
@@ -156,7 +178,7 @@ def main() -> int:
                     help="不自动安装缺失依赖，仅校验并报错（CI/生产用）")
     args = ap.parse_args()
     ok = ensure_deps(optional=args.optional, require_http=args.http, require_db=args.db,
-                     auto_install=not args.no_auto_install)
+                     auto_install=False if args.no_auto_install else None)
     return 0 if ok else 3
 
 

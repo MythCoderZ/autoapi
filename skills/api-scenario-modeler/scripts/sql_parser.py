@@ -212,11 +212,13 @@ def parse_project(src_root: str) -> dict:
     entities = []
     repos = []
     for p in root.rglob("*.java"):
-        if "@Entity" in _safe_read(p):
+        # C9: 每个 .java 只读一次，避免同一文件两次 IO
+        text = _safe_read(p)
+        if "@Entity" in text:
             e = _parse_entity(p)
             if e:
                 entities.append(e)
-        if "Repository<" in _safe_read(p):
+        if "Repository<" in text:
             repos.append(p)
     entity_table = {e["entity_class"]: e["table"] for e in entities}
     repositories = {}
@@ -226,7 +228,8 @@ def parse_project(src_root: str) -> dict:
             repositories[r["repository"]] = r
     mybatis = []
     for p in root.rglob("*.xml"):
-        if "<mapper" in _safe_read(p).lower() or "<select" in _safe_read(p).lower():
+        xml_text = _safe_read(p).lower()
+        if "<mapper" in xml_text or "<select" in xml_text:
             mybatis.extend(_parse_mybatis(p))
 
     tables = {e["table"]: {**e, "columns_inv": {v: k for k, v in e["columns"].items()}}

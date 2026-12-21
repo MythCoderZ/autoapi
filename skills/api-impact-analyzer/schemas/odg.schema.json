@@ -73,11 +73,12 @@
               "negative_case",
               "caller_propagation",
               "shared_method",
+              "dependency-injected",
               "resource_same_table",
               "resource_fk_chain"
             ]
           },
-          "param_key": { "type": "string" },
+          "param": { "type": "string" },
           "weight":    { "type": "integer", "default": 1 },
           "confidence": {
             "type": ["string", "number"],

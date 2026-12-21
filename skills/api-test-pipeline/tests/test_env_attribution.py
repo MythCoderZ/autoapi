@@ -8,11 +8,14 @@
   - 期望本身声明 5xx 时不降级
   - --no-env-blocked-heuristic 恢复旧口径
   - 前置步骤失败的传染判定优先于环境归因
+  - 第零批：正向步骤的 eq 类字段断言失败计入 real_bug（假绿修复）
 """
 from __future__ import annotations
 
 import sys
 from pathlib import Path
+
+import pytest
 
 RUNNER_SCRIPTS = Path(__file__).resolve().parents[3] / "skills" / "api-scenario-runner" / "scripts"
 if str(RUNNER_SCRIPTS) not in sys.path:
@@ -95,3 +98,58 @@ class TestEscapeHatchAndPrecedence:
                  "failure_classification": {"category": "test_fragile"}}]
         fc = _classify_failure(_sr(502), _step(200), prev)
         assert fc["category"] == "test_fragile"
+
+
+def _sr_field_fail(status=200, expected=200, operator="eq", exp=0, actual=1001):
+    """构造「HTTP 状态符合预期，但业务字段断言失败」的 step 报告。"""
+    sr = _sr(status, expected=expected)
+    sr["assertions"].append({
+        "type": "jsonpath", "path": "$.code", "operator": operator,
+        "passed": False, "actual": actual, "expected": exp,
+    })
+    return sr
+
+
+def _step_field(tags=None, evidence_kind="fact", expected=200):
+    return {
+        "name": "step_1",
+        "tags": tags if tags is not None else ["P0", "main-flow"],
+        "evidence_kind": evidence_kind,
+        "assertions": {"status_code": expected},
+    }
+
+
+class TestBusinessFieldAssertion:
+    """第零批假绿修复：eq 类业务字段断言失败必须计入 real_bug，不得降级为观察项。"""
+
+    def test_eq_failure_on_positive_step_is_real_bug(self):
+        fc = _classify_failure(_sr_field_fail(), _step_field(), [])
+        assert fc["category"] == "real_bug"
+        assert fc["confidence"] >= 0.8
+
+    def test_real_bug_category_is_in_defect_bucket(self):
+        """聚合层按 DEFECT_CATEGORIES 分桶：real_bug 必须计入 defects 而非 observations。"""
+        from engine_runner import DEFECT_CATEGORIES
+        assert "real_bug" in DEFECT_CATEGORIES
+
+    @pytest.mark.parametrize("operator", ["ne", "gt", "lt", "contains"])
+    def test_other_field_operators_also_real_bug(self, operator):
+        fc = _classify_failure(_sr_field_fail(operator=operator), _step_field(), [])
+        assert fc["category"] == "real_bug"
+
+    def test_negative_step_field_failure_not_real_bug(self):
+        fc = _classify_failure(_sr_field_fail(), _step_field(tags=["negative"]), [])
+        assert fc["category"] != "real_bug"
+
+    def test_inference_step_field_failure_not_real_bug(self):
+        fc = _classify_failure(_sr_field_fail(), _step_field(evidence_kind="inference"), [])
+        assert fc["category"] != "real_bug"
+
+    def test_status_mismatch_keeps_unknown(self):
+        """状态码本身已不符预期时属测试数据/串联问题，不升级为业务缺陷。"""
+        fc = _classify_failure(_sr_field_fail(status=400), _step_field(), [])
+        assert fc["category"] == "unknown"
+
+    def test_gateway_502_with_field_failure_is_environment(self):
+        fc = _classify_failure(_sr_field_fail(status=502), _step_field(), [])
+        assert fc["category"] == "environment_unavailable"

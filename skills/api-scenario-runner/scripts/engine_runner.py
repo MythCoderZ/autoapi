@@ -2133,4 +2133,15 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # P2：未捕获异常落 traceback 并以非 0 退出，避免 CI 只看到一行 rc
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        print("runner 被用户中断", file=sys.stderr)
+        raise SystemExit(130)
+    except SystemExit:
+        raise
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        raise SystemExit(1)

@@ -33,6 +33,18 @@ class DbHelper:
     def connect(self) -> bool:
         if not self.config:
             return False
+        # P2：复用已有连接。原实现每次 db_assert / fixtures 都新建连接，
+        # 场景多时连接开销与连接数都会失控；这里做存活探测后再复用。
+        if self._conn is not None:
+            if getattr(self._conn, "closed", 0):
+                self._conn = None
+            else:
+                try:
+                    if hasattr(self._conn, "ping"):
+                        self._conn.ping(reconnect=True)
+                    return True
+                except Exception:
+                    self._conn = None
         db_type = self.config.get("type", "mysql").lower()
         try:
             if db_type == "mysql" and _HAS_MYSQL:
@@ -61,16 +73,34 @@ class DbHelper:
         return False
 
     def execute_cleanup(self, sql: str, vars_pool: VariablesPool | None = None) -> dict:
-        """执行 setup/teardown 清理 SQL：仅允许 DELETE/UPDATE，且必须带 WHERE。"""
+        """执行 setup/teardown 清理 SQL：仅允许 DELETE/UPDATE，且必须带 WHERE。
+
+        S1：变量展开后仍需过安全门 —— 单语句（禁止分号拼接）、禁止 SQL 注释、
+        目标表名必须是合法标识符，避免清理 SQL 成为注入入口。
+        """
         resolved = vars_pool.resolve(sql) if vars_pool else sql
         record: dict = {"sql": str(resolved)[:300], "passed": False, "skipped": False}
 
-        normalized = " ".join(str(resolved).strip().split()).upper()
+        stmt = str(resolved).strip()
+        normalized = " ".join(stmt.split()).upper()
         if not normalized:
             record.update(skipped=True, details="空 SQL，跳过")
             return record
-        if not (normalized.startswith("DELETE") or normalized.startswith("UPDATE")):
+        if not re.match(r"^(DELETE|UPDATE)\b", normalized):
             record["details"] = "安全红线：清理只允许 DELETE/UPDATE"
+            return record
+        # 允许末尾单个分号，其余分号视为多语句拼接
+        body = stmt[:-1].rstrip() if stmt.endswith(";") else stmt
+        if ";" in body:
+            record["details"] = "安全红线：清理语句只允许单条 SQL（禁止分号拼接）"
+            return record
+        if re.search(r"(--|/\*|\*/|#)", stmt):
+            record["details"] = "安全红线：清理语句禁止包含 SQL 注释"
+            return record
+        target = (re.match(r"(?is)^\s*DELETE\s+FROM\s+([A-Za-z_][A-Za-z0-9_.]*)", stmt)
+                  or re.match(r"(?is)^\s*UPDATE\s+([A-Za-z_][A-Za-z0-9_.]*)", stmt))
+        if not target or not _sanitize_identifier(target.group(1)):
+            record["details"] = "安全红线：清理语句目标表名不合法（标识符白名单）"
             return record
         if not re.search(r"\bWHERE\b", normalized):
             record["details"] = "安全红线：清理语句必须带 WHERE 条件"
@@ -86,7 +116,7 @@ class DbHelper:
 
         try:
             with self._conn.cursor() as cur:
-                cur.execute(resolved)
+                cur.execute(body)
                 affected = cur.rowcount
             self._conn.commit()
             record.update(passed=True, affected=affected)
@@ -112,8 +142,8 @@ class DbHelper:
         if self._conn:
             try:
                 self._conn.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("关闭数据库连接失败（忽略）: %s", exc)
             self._conn = None
 
 
@@ -123,6 +153,30 @@ def _sanitize_identifier(name: str) -> str:
     if not re.match(r'^[A-Za-z_][A-Za-z0-9_.]*$', name):
         return ""
     return name
+
+
+def _normalize_scalar(value: Any) -> Any:
+    """B10：数值归一化 —— 变量池产出 "3" 与 DB 返回 int 3 必须可比较。"""
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            return float(text) if ("." in text or "e" in text.lower()) else int(text)
+        except ValueError:
+            return value
+    return value
+
+
+def _values_equal(actual: Any, expected: Any) -> bool:
+    """统一比较：先做类型归一（字符串数字 ↔ 数值），避免 "3" != 3 的假失败。"""
+    a, b = _normalize_scalar(actual), _normalize_scalar(expected)
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)) \
+            and not isinstance(a, bool) and not isinstance(b, bool):
+        return float(a) == float(b)
+    return a == b
 
 
 def _resolve_anchor_value(anchor: dict, vars_pool: VariablesPool) -> tuple[Any, str]:
@@ -261,12 +315,17 @@ def run_db_asserts(db_helper: DbHelper, db_asserts: list[dict] | None, vars_pool
 
         if operator in ("count_eq", "count_gt", "count_lt"):
             actual_val = rows[0].get("cnt", len(rows)) if rows else len(rows)
-            if operator == "count_eq":
-                passed = actual_val == expect
+            actual_num = _normalize_scalar(actual_val)
+            expect_num = _normalize_scalar(expect)
+            if not isinstance(actual_num, (int, float)) or isinstance(actual_num, bool) \
+                    or not isinstance(expect_num, (int, float)) or isinstance(expect_num, bool):
+                passed = False
+            elif operator == "count_eq":
+                passed = float(actual_num) == float(expect_num)
             elif operator == "count_gt":
-                passed = actual_val > expect
+                passed = actual_num > expect_num
             elif operator == "count_lt":
-                passed = actual_val < expect
+                passed = actual_num < expect_num
         elif operator in ("exists", "not_exists"):
             # COUNT(*) 查询恒返回一行，必须用 cnt 判定存在性，否则 exists 恒真、
             # not_exists 恒假（都是没有取证依据的假结论）。
@@ -278,13 +337,19 @@ def run_db_asserts(db_helper: DbHelper, db_asserts: list[dict] | None, vars_pool
         elif operator in ("eq", "ne", "contains"):
             val_col = "val"
             if rows:
-                actual_val = rows[0].get(val_col) or rows[0].get(column)
+                # B10：显式判键存在，避免合法值 0 / "" / False 被 `or` 误判为 None
+                if val_col in rows[0]:
+                    actual_val = rows[0][val_col]
+                elif column and column in rows[0]:
+                    actual_val = rows[0][column]
             if operator == "eq":
-                passed = actual_val == expect
+                passed = _values_equal(actual_val, expect)
             elif operator == "ne":
-                passed = actual_val != expect
+                passed = not _values_equal(actual_val, expect)
             elif operator == "contains":
-                passed = expect in str(actual_val) if actual_val is not None else False
+                # B10：两侧统一转字符串，避免 expect 为数字时 `int in str` 抛 TypeError
+                passed = (actual_val is not None and expect is not None
+                          and str(expect) in str(actual_val))
 
         entry = {"type": "db", "table": table, "operator": operator,
                  "passed": passed, "actual": actual_val, "expected": expect,

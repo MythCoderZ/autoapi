@@ -92,9 +92,10 @@ detect ──► impact ──┬──► model ──────┬──► 
 | `analyzer` | `skip_detector` | `detector/api_registry.json` | 3 |
 | `modeler` | `skip_detector` + `skip_analyzer` | `detector/api_registry.json`、`analyzer/odg.json`、`analyzer/enriched_registry.json` | 3 / 4 |
 | `neg-modeler` | 上述 + `skip_modeler` | 上述 + `modeler/scenarios/*.yaml` | 6 |
-| `runner` | 上述 + `skip_neg_modeler` | 上述全部 | 6 |
+| `runner` | 上述 + `skip_neg_modeler` | 上述 + `neg_modeler/scenarios/*.yaml` | 6 / 7 |
 
-- 被跳过阶段若产物缺失则**明确报错退出，不静默复用**（detector→3、analyzer→4、modeler→6）。
+- 被跳过阶段若产物缺失则**明确报错退出，不静默复用**（detector→3、analyzer→4、modeler→6、neg-modeler→7）。
+- 上游阶段复用受 checkpoint 指纹约束：`checkpoint.json` 的配置指纹与当前输入不一致时，忽略跳过标志并重新执行该阶段（`invalidate_on_change`）。
 - 复用仍受 E1 产物新鲜度门禁约束（`odg/enriched` 不得早于 registry、场景不得早于 analyzer 产物）；可用 `--allow-stale` 降级为只告警。
 
 ## 报告与人工闭环（L4 / L6）

@@ -129,6 +129,13 @@ def run_status_assertion(response: requests.Response, assertions: dict, vars_poo
         result["expected"] = expected
         result["passed"] = response.status_code in expected
         result["details"] = f"HTTP {response.status_code} in {expected}"
+    else:
+        # B4：期望值无法解析（非法字面量/不支持的类型）必须 fail closed。
+        # 旧实现无 else 分支，passed 保持默认 True，把"断言配置错误"记成通过。
+        result["passed"] = False
+        result["expected"] = expected_raw
+        result["error"] = f"无法解析期望 status_code: {expected_raw!r}"
+        result["details"] = "期望 status_code 需为整数或 {operator: in, expected: [...]}"
     return result
 
 

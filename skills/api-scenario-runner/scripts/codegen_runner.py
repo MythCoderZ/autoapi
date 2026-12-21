@@ -1124,7 +1124,9 @@ def translate_auth_setup(scenario: dict) -> str:
     register_path = auth.get('register_path') or ''
     token_jsonpath = (auth.get('token_extract') or {}).get('jsonpath') or '$.data.token'
     token_header = auth.get('token_header') or 'Authorization'
-    token_prefix = auth.get('token_prefix', '')
+    # B11：与 engine（AuthHandler 默认 "Bearer "）统一默认前缀，
+    # 避免同一 YAML 在两个模式下生成不同的鉴权头。
+    token_prefix = auth.get('token_prefix', 'Bearer ')
     return (
         'AuthHelper.HEADER_NAME = ' + java_string_literal(str(token_header)) + ';\n'
         '        AuthHelper.HEADER_PREFIX = ' + java_string_literal(str(token_prefix)) + ';\n'

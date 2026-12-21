@@ -98,7 +98,9 @@ def query_all(tree: Any, language: Any, query_str: str) -> list[Any]:
     try:
         query = language.query(query_str)
         return [capture for capture, _ in query.captures(tree.root_node)]
-    except Exception:
+    except Exception as exc:
+        # 查询语法与当前 grammar 版本不匹配时会走到这里；至少留痕，便于定位"为什么规则没命中"
+        log.debug("tree-sitter query 执行失败（按无匹配处理）: %s", exc)
         return []
 
 

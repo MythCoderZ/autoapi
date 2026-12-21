@@ -182,7 +182,10 @@ _ALLOWED_EXPR_PATTERNS = [
     re.compile(r"^\w+\s*$"),
 ]
 
-_ALLOWED_VAR_RE = re.compile(r"^[\w.\[\]]+$")
+# S2：标识符白名单收紧到"字母开头、无下划线前缀"，杜绝 __class__/__subclasses__ 等
+# 魔术属性借 eval 逃逸沙箱（旧实现允许 \w 前缀下划线，`(1).__class__...` 可绕过）。
+_ALLOWED_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+_MAX_CONDITION_LEN = 300
 
 
 class ConditionEvaluationError(ValueError):
@@ -193,24 +196,29 @@ def _safe_eval_condition(expr: str, context: dict) -> bool:
     if not expr or not isinstance(expr, str):
         return True
 
+    stripped = expr.strip()
+    # S2：语法预检 —— 出现魔术名/调用/分组括号一律拒绝（合法表达式无需它们）
+    if (len(stripped) > _MAX_CONDITION_LEN
+            or "__" in stripped
+            or "(" in stripped or ")" in stripped or "}" in stripped):
+        raise ConditionEvaluationError(f"条件表达式包含不允许的语法: {expr}")
+
     for pat in _ALLOWED_EXPR_PATTERNS:
-        if pat.match(expr.strip()):
+        if pat.match(stripped):
             break
     else:
         raise ConditionEvaluationError(f"不支持的条件表达式: {expr}")
 
     try:
-        code = compile(expr, "<condition>", "eval")
+        code = compile(stripped, "<condition>", "eval")
         for const in code.co_consts:
             if isinstance(const, str) and ("import" in const or "__" in const):
                 raise ConditionEvaluationError(f"条件表达式包含非法内容: {expr}")
         for name in code.co_names:
-            if not _ALLOWED_VAR_RE.match(name):
+            if not _ALLOWED_NAME_RE.match(name):
                 raise ConditionEvaluationError(f"条件表达式包含非法标识符: {name}")
 
-        env = {k: v for k, v in context.items()
-               if _ALLOWED_VAR_RE.match(k) and not isinstance(v, (dict, list))
-               or _ALLOWED_VAR_RE.match(k)}
+        env = {k: v for k, v in context.items() if _ALLOWED_NAME_RE.match(k)}
         result = eval(code, {"__builtins__": {}}, env)
         return bool(result)
     except ConditionEvaluationError:

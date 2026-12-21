@@ -19,11 +19,14 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import logging
 import sys
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+log = logging.getLogger("property_explore")
 
 _READ_METHODS = {"GET", "HEAD", "OPTIONS"}
 _ACCEPTED_STATUS = [200, 400, 404, 422]
@@ -56,7 +59,9 @@ def _hypothesis_values(value: Any) -> list[Any]:
             return [st.floats(allow_nan=False, allow_infinity=False).example()]
         if isinstance(value, str):
             return [st.text(max_size=32).example()]
-    except Exception:
+    except Exception as exc:
+        # Hypothesis 取样失败（策略冲突/版本差异）时退化为不生成该值，留痕便于排查
+        log.debug("Hypothesis 取样失败，跳过该值: %s", exc)
         return []
     return []
 

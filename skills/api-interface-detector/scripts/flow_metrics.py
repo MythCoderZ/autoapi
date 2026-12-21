@@ -63,6 +63,9 @@ def metrics_from_markdown(md_path: Path) -> dict:
     by_length: dict[str, int] = {}
     by_confidence: dict[str, int] = {}
     by_basis_inferred: dict[str, int] = {}
+    # P0-5：默认先初始化，避免 api_flows.md 无「#### 流程」块时
+    # 下方 by_basis.get(...) 触发 UnboundLocalError 导致 measure_root 崩溃。
+    by_basis: dict[str, int] = {}
     chain_count = 0
     lifecycle_pairs = 0
     exec_verified = 0
@@ -109,8 +112,7 @@ def metrics_from_markdown(md_path: Path) -> dict:
             current_steps += 1
     _close_chain()
 
-    if by_basis_inferred:
-        by_basis = by_basis_inferred
+    by_basis = by_basis_inferred
     total_steps = sum(int(k) * v for k, v in by_length.items() if k.isdigit())
     return {
         "project": md_path.parent.parent.name if md_path.parent.name == "detector" else md_path.parent.name,
@@ -186,6 +188,9 @@ def snapshot_from_registry(registry_path: Path) -> dict:
         "interfaces": interfaces,
         "param_flows": registry.get("param_flows", []) or [],
         "frontend_flow_edges": registry.get("frontend_flow_edges", []) or [],
+        # 与 detector 生成 api_flows.md 时的入参保持一致：feedback 决定边的剪枝/晋升，
+        # 快照若不带它，离线重放会产出比原始产物更多的链路（replay 侧已按此键读取）。
+        "feedback": registry.get("_feedback"),
     }
 
 

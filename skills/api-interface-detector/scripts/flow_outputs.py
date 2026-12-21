@@ -22,6 +22,14 @@ from typing import Any
 logging.basicConfig(level=logging.INFO, format="%(levelname)s  %(message)s")
 log = logging.getLogger("detector.flow")
 
+# ── 执行反馈（promote / prune）阈值 ──
+# Wilson 下界达标才晋升；样本太少时不晋升，避免一两次偶然成功被当成证据。
+FEEDBACK_PROMOTE_MIN_ATTEMPTS = 5      # 晋升所需最小执行次数
+FEEDBACK_PROMOTE_MIN_LOWER_BOUND = 0.6  # 晋升所需 Wilson 下界
+FEEDBACK_PRUNE_MIN_ATTEMPTS = 3        # 剪枝所需最小执行次数
+FEEDBACK_PRUNE_LOWER_BOUND = 0.2       # 下界低于此值直接剪枝
+FEEDBACK_PRUNE_SUCCESS_RATE = 0.5      # 依赖失败的边：成功率低于此值即剪枝
+
 # 与 detector.py 共享的链路规则（单一事实来源）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from flow_rules import (  # noqa: E402
@@ -980,6 +988,15 @@ def _build_business_flow_chains(ifaces: list[dict],
         writer_paired_domains: dict[str, set[str]] = defaultdict(set)
         # 同一个 (表, 无向域对) 只保留一条跨域边，避免 A×B 与 B×A 双向重复
         seen_cross_pairs: set[tuple[str, str]] = set()
+        # C5: 已存在的「相邻步骤对」集合，循环外预建并随新增同步。
+        # 原实现用 `pair_key in "→".join(...)` 做子串匹配，等价语义是
+        # 「某条链路里 writer 紧接 reader」，此处改为结构化判重，避免 O(链长) 拼接。
+        existing_step_pairs: set[tuple[str, str]] = {
+            (c["steps"][k]["id"], c["steps"][k + 1]["id"])
+            for c in chains
+            if len(c.get("steps", [])) >= 2
+            for k in range(len(c["steps"]) - 1)
+        }
 
         for writer in all_write_ifaces:
             writer_id = writer["id"]
@@ -1014,12 +1031,7 @@ def _build_business_flow_chains(ifaces: list[dict],
                 if (table, domain_pair) in seen_cross_pairs:
                     continue
 
-                pair_key = f"{writer_id}→{reader_id}"
-                already_in_chain = any(
-                    pair_key in "→".join(s["id"] for s in c["steps"])
-                    for c in chains
-                )
-                if already_in_chain:
+                if (writer_id, reader_id) in existing_step_pairs:
                     continue
 
                 cross = True
@@ -1035,6 +1047,7 @@ def _build_business_flow_chains(ifaces: list[dict],
                 })
                 writer_paired_domains[writer_id].add(reader_id)
                 seen_cross_pairs.add((table, domain_pair))
+                existing_step_pairs.add((writer_id, reader_id))
 
     # Step 3.5: 业务通用的跨域链路推断（不依赖硬编码关键词） ────────
     # 策略 A: Entity 类型传播 — 接口 A 返回的 Entity/ID 被接口 B 的 body DTO 引用 → A→B
@@ -1605,9 +1618,11 @@ def _build_business_flow_chains(ifaces: list[dict],
         if lb is None:
             lb = _wilson_lower_bound(int(round(sr * attempts)), attempts)
         lb = float(lb or 0.0)
-        if attempts >= 5 and lb >= 0.6:
+        if attempts >= FEEDBACK_PROMOTE_MIN_ATTEMPTS and lb >= FEEDBACK_PROMOTE_MIN_LOWER_BOUND:
             fb_promote.add((frm, to))
-        elif attempts >= 3 and (lb < 0.2 or (sr < 0.5 and _feedback_is_dependency_failure(e))):
+        elif attempts >= FEEDBACK_PRUNE_MIN_ATTEMPTS and (
+                lb < FEEDBACK_PRUNE_LOWER_BOUND
+                or (sr < FEEDBACK_PRUNE_SUCCESS_RATE and _feedback_is_dependency_failure(e))):
             fb_prune.add((frm, to))
 
     for c in unique_chains:

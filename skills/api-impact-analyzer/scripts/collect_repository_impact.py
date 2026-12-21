@@ -179,9 +179,18 @@ def _changed_line_numbers(diff: str) -> dict[str, set[int]]:
     current: str | None = None
     new_line = 0
     for line in diff.splitlines():
-        if line.startswith("+++ b/"):
-            current = line[6:]
-            changed.setdefault(current, set())
+        if line.startswith("+++ "):
+            # B12：整文件新增时 git 写 `+++ /dev/null` 的是删除侧；
+            # 删除侧 `+++ /dev/null` 表示该文件没有新内容，必须重置 current，
+            # 否则后续 hunk 的 + 行会被误归到上一个文件。
+            target = line[4:].strip().strip('"')
+            if target == "/dev/null":
+                current = None
+            elif target.startswith("b/"):
+                current = target[2:]
+                changed.setdefault(current, set())
+            else:
+                current = None
         elif line.startswith("@@"):
             match = re.search(r"\+(\d+)(?:,(\d+))?", line)
             if match:
@@ -203,9 +212,19 @@ def _removed_objects(diff: str) -> tuple[list[ChangedSymbol], set[str]]:
     old_line = 0
     suffix = ""
     for line in diff.splitlines():
-        if line.startswith("--- a/"):
-            current = line[6:]
-            suffix = Path(current).suffix.lower()
+        if line.startswith("--- "):
+            target = line[4:].strip().strip('"')
+            if target == "/dev/null":
+                # B12：整文件新增（旧侧为 /dev/null）时没有"被删除的旧行"，
+                # 重置 current 避免把新文件的 - 行误归到上一个文件。
+                current = ""
+                suffix = ""
+            elif target.startswith("a/"):
+                current = target[2:]
+                suffix = Path(current).suffix.lower()
+            else:
+                current = ""
+                suffix = ""
         elif line.startswith("@@"):
             match = re.search(r"-(\d+)(?:,(\d+))?", line)
             if match:
@@ -241,7 +260,9 @@ def _removed_objects(diff: str) -> tuple[list[ChangedSymbol], set[str]]:
 
 
 def extract_changed_objects(repo: Path, revision_range: str, timeout: int) -> tuple[list[ChangedSymbol], list[str]]:
-    diff = run_git(repo, "diff", "--unified=0", "--no-ext-diff", "--no-textconv", revision_range, timeout=timeout)
+    # S5：git diff 的 revision range 用 `--` 与路径分隔，防止以 '-' 开头的值被当作选项
+    diff = run_git(repo, "diff", "--unified=0", "--no-ext-diff", "--no-textconv",
+                   revision_range, "--", timeout=timeout)
     changed_lines = _changed_line_numbers(diff)
     objects, callees = _removed_objects(diff)
     for relative, line_numbers in changed_lines.items():

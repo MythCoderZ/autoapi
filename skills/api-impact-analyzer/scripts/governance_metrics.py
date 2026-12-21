@@ -41,6 +41,21 @@ def _load(path: str) -> dict:
         return json.load(f)
 
 
+def _as_float(value: object, default: float = 0.0) -> float:
+    """数值兼容：confidence 历史上既有 0.7 也有 "medium" 等字符串写法。
+
+    直接 float() 会抛 ValueError 让指标计算整体崩溃，这里统一降级为默认值。
+    """
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
 def _edge_rows(odg: dict, probe: dict | None) -> list[dict]:
     """归一化每条边的 verdict；旧版 odg 无 state 时用 probe_report 回填。"""
     probe_map = {}
@@ -62,7 +77,7 @@ def _edge_rows(odg: dict, probe: dict | None) -> list[dict]:
         rows.append({
             "edge": e,
             "state": state,
-            "prior": float(e.get("confidence", 0) or 0),
+            "prior": _as_float(e.get("confidence", 0)),
             "verifier": verifier,
             "has_record": has_record,
         })

@@ -35,7 +35,7 @@ outputs:
   - path: execution_report.json
     description: 每个角色 × 每个场景 × 每次执行报告
   - path: coverage_report.json
-    description: 接口+DB 双维度覆盖率汇总
+    description: 接口维度覆盖率汇总（generated / passed / unverified 三态 + 未覆盖原因）。DB 断言结果不在本文件聚合，见 execution_report 的 db_results / data_evidence
   - path: execution_audit.json
     description: Evidence Contract 执行时审计
   - path: src/test/java/*Scenario.java（codegen 模式）

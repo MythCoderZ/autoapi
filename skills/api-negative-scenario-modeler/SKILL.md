@@ -11,9 +11,6 @@ inputs:
   - name: odg_path
     required: true
     description: impact-analyzer 产出的 odg.json（含 lightweight_call_graph）
-  - name: base_scenarios_dir
-    required: false
-    description: modeler 已产出的正向场景 yaml 目录（负向 step 注入的目标）
   - name: change_context_path
     required: false
     description: "变更驱动自动推导源: impact-analyzer 产出的 change_context.json。若 provided 且 focus_apis 未显式指定，自动从 api_references 推导 focus_apis；lightweight_call_graph 可补充 odg 自身的调用图"
@@ -62,7 +59,7 @@ version: "5.0"
 - **回归链路**：从 change_context.json（若提供）合并 lightweight_call_graph → 只构建以 focus_apis 为起点的 caller_propagation 回归链
 - **全量 fallback**：change_context_path 未提供时，使用 odg.json 自带的 lightweight_call_graph
 
-> **functional 模式**：不传 focus_apis → 走全量负向注入 + 全量回归链路。functional/*.yaml 里的每个 API 都需要 N1~N8 覆盖
+> **functional 模式**：不传 focus_apis → 走全量负向注入 + 全量回归链路。functional/*.yaml 里的每个 API 都需要 N1~N10 覆盖（N9 Content-Type、N10 必选头由注入规则补齐）
 
 ### Step 1：负向场景注入（R12）
 
@@ -82,8 +79,8 @@ version: "5.0"
 ```
 
 三种产出模式：
-- **独立文件模式**：每个接口一组负向 step → `scenario_negative_{entity}.yaml`
-- **注入模式**：合并到 modeler 已产出的正向场景末尾
+- **独立文件模式（当前实现）**：每个接口一组负向 step → `scenarios/negative/scenario_negative_{entity}.yaml`
+- **注入模式（未实现）**：合并到 modeler 已产出的正向场景末尾。当前不读取 `--base-scenarios`，负向用例只以独立文件产出，避免与正向场景重复执行
 - **仅清单模式**：只出 negative_injection_report.md，不生成 yaml（人工确认后再注入）
 
 ### Step 2：调用图回归链路构建（R13）
@@ -120,7 +117,7 @@ api-negative-scenario-modeler/
 enriched_registry.json (negative_scenarios) ──┐
 odg.json (lightweight_call_graph) ───────────┤
 change_impact.json ──────────────────────────┼──► api-negative-scenario-modeler
-base_scenarios/*.yaml ───────────────────────┘    │
+                                                   │
                                                    ▼
                                           scenarios/negative/*.yaml
                                           scenarios/regression/*.yaml

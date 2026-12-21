@@ -48,6 +48,11 @@ from typing import Any
 
 log = logging.getLogger("frontend_detector")
 
+# 调用点向后看多少行来判断 .then/await 续接
+_LOOKAHEAD_LINES = 15
+# 包装函数体内搜索 URL 字面量的最大窗口（字符）
+_WRAPPER_BLOCK_CHARS = 1200
+
 # ── 调用模式正则 ─────────────────────────────────────────────
 
 # axios.get/post/put/delete(url, ...)
@@ -217,13 +222,32 @@ def _glob_frontend_files(root: str) -> list[str]:
     return result
 
 
+# C6: 前端文件内容缓存 —— 同一次扫描中同一个文件会被多个阶段（baseURL / framework
+# 识别 / 调用点 / then 链 / 包装函数索引 / store）重复读取 6 次以上；改为按绝对路径
+# 只读一次并复用，且统一 errors="ignore"，避免个别非 UTF-8 文件被整文件跳过。
+_CONTENT_CACHE: dict[str, str | None] = {}
+
+
+def _read_text(fp: str) -> str | None:
+    """读取前端文件内容（进程内缓存，解码错误忽略；不可读返回 None）。"""
+    key = os.path.abspath(fp)
+    if key in _CONTENT_CACHE:
+        return _CONTENT_CACHE[key]
+    try:
+        with open(key, encoding="utf-8", errors="ignore") as f:
+            text: str | None = f.read()
+    except OSError:
+        text = None
+    _CONTENT_CACHE[key] = text
+    return text
+
+
 def scan_base_urls(file_paths: list[str]) -> dict[str, str]:
     """扫描 axios baseURL 配置"""
     base_urls = {}
     for fp in file_paths:
-        try:
-            content = open(fp, encoding='utf-8').read()
-        except Exception:
+        content = _read_text(fp)
+        if content is None:
             continue
         for m in _BASE_URL.finditer(content):
             url = m.group(1).rstrip('/')
@@ -244,6 +268,8 @@ def scan_frontends(frontend_paths: str | list[str]) -> dict[str, Any]:
         paths = [p.strip() for p in frontend_paths.split(",") if p.strip()]
     else:
         paths = list(frontend_paths)
+
+    _CONTENT_CACHE.clear()  # 每轮扫描重新读取，避免复用上一轮内容
 
     all_calls: list[dict[str, Any]] = []
     frontends_info: dict[str, dict[str, Any]] = {}
@@ -277,11 +303,10 @@ def scan_frontends(frontend_paths: str | list[str]) -> dict[str, Any]:
 
         # 扫描每个文件
         for fpath in file_paths:
-            try:
-                lines = open(fpath, encoding='utf-8').readlines()
-                content = ''.join(lines)
-            except Exception:
+            content = _read_text(fpath)
+            if content is None:
                 continue
+            lines = content.splitlines(keepends=True)
 
             component = _extract_component_name(fpath)
             rel_path = os.path.relpath(fpath, fp)
@@ -308,7 +333,7 @@ def scan_frontends(frontend_paths: str | list[str]) -> dict[str, Any]:
                 for m in _AXIOS_DIRECT.finditer(line):
                     method, raw_url = m.group(1).upper(), m.group(2)
                     # 看后续行有没有 .then 或 await
-                    later = ''.join(lines[i+1:i+15])
+                    later = ''.join(lines[i + 1:i + 1 + _LOOKAHEAD_LINES])
                     call = _make_call(fe_name, rel_path, component, i+1, method, raw_url,
                                       later, base_urls_global.get(fe_name, ''), 'axios', content)
                     if call:
@@ -317,7 +342,7 @@ def scan_frontends(frontend_paths: str | list[str]) -> dict[str, Any]:
                 # 模式 2: http.request.method(url) — 自封装
                 for m in _HTTP_WRAPPERS.finditer(line):
                     method, raw_url = m.group(1).upper(), m.group(2)
-                    later = ''.join(lines[i+1:i+15])
+                    later = ''.join(lines[i + 1:i + 1 + _LOOKAHEAD_LINES])
                     call = _make_call(fe_name, rel_path, component, i+1, method, raw_url,
                                       later, base_urls_global.get(fe_name, ''), 'wrapper', content)
                     if call:
@@ -343,7 +368,7 @@ def scan_frontends(frontend_paths: str | list[str]) -> dict[str, Any]:
                 # 模式 5: 模板字符串 axios.method(`url`)
                 for m in _TEMPLATE_CALL.finditer(line):
                     method, raw_url = m.group(1).upper(), m.group(2)
-                    later = ''.join(lines[i+1:i+15])
+                    later = ''.join(lines[i + 1:i + 1 + _LOOKAHEAD_LINES])
                     call = _make_call(fe_name, rel_path, component, i+1, method, raw_url,
                                       later, base_urls_global.get(fe_name, ''), 'template', content)
                     if call:
@@ -414,9 +439,8 @@ def _scan_then_chains(result: dict[str, Any], paths: list[str],
         fe_name = os.path.basename(os.path.abspath(path))
         burl = base_urls.get(fe_name, '')
         for fpath in _glob_frontend_files(path):
-            try:
-                content = open(fpath, encoding='utf-8').read()
-            except Exception:
+            content = _read_text(fpath)
+            if content is None:
                 continue
             rel = os.path.relpath(fpath, path)
 
@@ -593,15 +617,14 @@ def _build_wrapper_index(paths: list[str], base_urls: dict[str, str]) -> dict[st
         burl = base_urls.get(fe_name, "")
         per_fe: dict[str, tuple[str, str]] = {}
         for fpath in _glob_frontend_files(path):
-            try:
-                content = open(fpath, encoding="utf-8").read()
-            except Exception:
+            content = _read_text(fpath)
+            if content is None:
                 continue
             decls = list(_WRAPPER_FN_DECL.finditer(content))
             for i, m in enumerate(decls):
                 name = m.group(1) or m.group(2)
                 end = decls[i + 1].start() if i + 1 < len(decls) else len(content)
-                block = content[m.end():min(end, m.end() + 1200)]
+                block = content[m.end():min(end, m.end() + _WRAPPER_BLOCK_CHARS)]
                 um = _URL_LITERAL.search(block) or _BARE_URL.search(block)
                 if not um:
                     continue
@@ -641,9 +664,8 @@ def _scan_wrapper_call_chains(paths: list[str], base_urls: dict[str, str],
             + r')\s*\(')
 
         for fpath in _glob_frontend_files(path):
-            try:
-                content = open(fpath, encoding="utf-8").read()
-            except Exception:
+            content = _read_text(fpath)
+            if content is None:
                 continue
             rel = os.path.relpath(fpath, path)
 
@@ -779,9 +801,8 @@ def _scan_conditional_chains(result: dict[str, Any], paths: list[str],
         fe_name = os.path.basename(os.path.abspath(path))
         burl = base_urls.get(fe_name, '')
         for fpath in _glob_frontend_files(path):
-            try:
-                content = open(fpath, encoding='utf-8').read()
-            except Exception:
+            content = _read_text(fpath)
+            if content is None:
                 continue
             rel = os.path.relpath(fpath, path)
 
@@ -836,9 +857,8 @@ def _scan_store_calls(result: dict[str, Any], paths: list[str]) -> list[dict[str
     for path in paths:
         fe_name = os.path.basename(os.path.abspath(path))
         for fpath in _glob_frontend_files(path):
-            try:
-                content = open(fpath, encoding='utf-8').read()
-            except Exception:
+            content = _read_text(fpath)
+            if content is None:
                 continue
             rel = os.path.relpath(fpath, path)
 
@@ -893,6 +913,33 @@ def _scan_store_calls(result: dict[str, Any], paths: list[str]) -> list[dict[str
     return invocations
 
 
+# C10: `_make_call` 需要看调用行附近的上下文判断有没有 .then(。旧实现用
+# `line*20` 估算字符偏移，遇到长行/缩进会定位错；改为按真实行边界切片。
+# 行首偏移表按内容对象缓存（只保留当前文件一份，避免内存膨胀）。
+_LINE_OFFSETS_CACHE: dict[int, tuple[str, list[int]]] = {}
+
+
+def _line_window(content: str, line: int, radius: int = 10) -> str:
+    """返回 content 中以第 line 行（1 起）为中心、上下各 radius 行的真实切片。"""
+    if not content:
+        return ""
+    key = id(content)
+    cached = _LINE_OFFSETS_CACHE.get(key)
+    if cached is None or cached[0] is not content:
+        offsets = [0]
+        for idx, ch in enumerate(content):
+            if ch == "\n":
+                offsets.append(idx + 1)
+        _LINE_OFFSETS_CACHE.clear()
+        _LINE_OFFSETS_CACHE[key] = (content, offsets)
+        cached = (content, offsets)
+    offsets = cached[1]
+    start = offsets[max(0, min(line - 1 - radius, len(offsets) - 1))]
+    end_idx = min(len(offsets), line + radius)
+    end = offsets[end_idx] if end_idx < len(offsets) else len(content)
+    return content[start:end]
+
+
 def _make_call(frontend: str, file: str, component: str, line: int,
                method: str, raw_url: str, later: str, base_url: str,
                call_source: str, full_content: str) -> dict[str, Any] | None:
@@ -909,7 +956,7 @@ def _make_call(frontend: str, file: str, component: str, line: int,
     normalized = _normalize_url(raw_url, base_url)
 
     # 检测 then / await 链（简单版：看后续有没有 .then() 或 await 关键字）
-    has_then = '.then(' in later or '.then(' in full_content[max(0, line*20-200):line*20+200]
+    has_then = '.then(' in later or '.then(' in _line_window(full_content, line)
     has_await = 'await ' in later
 
     return {
@@ -943,9 +990,8 @@ def scan_gateway_routes(gateway_path: str) -> list[dict[str, Any]]:
             if not f.endswith(('.yml', '.yaml', '.properties', '.json', '.java')):
                 continue
             fp = os.path.join(dp, f)
-            try:
-                content = open(fp, encoding='utf-8').read()
-            except Exception:
+            content = _read_text(fp)
+            if content is None:
                 continue
 
             # Spring Cloud Gateway YAML

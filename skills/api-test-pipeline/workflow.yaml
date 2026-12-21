@@ -155,7 +155,7 @@
     {
       "id": "coverage_report",
       "path": "coverage_report.json",
-      "description": "接口+DB+Pairwise 组合三维度覆盖率汇总（runner 产出）",
+      "description": "接口维度覆盖率汇总（generated / passed / unverified 三态 + 未覆盖原因）；DB 断言结果见 execution_report.db_results（runner 产出）",
       "evidence_kind": "execution"
     },
     {
@@ -240,7 +240,7 @@
       "permission": "read_only",
       "approval_required": false,
       "skippable": true,
-      "skip_condition": "inputs.skip_steps contains 'execute' OR inputs.runner_mode is not set"
+      "skip_condition": "inputs.skip_steps contains 'execute'"
     }
   ],
   "failure_policy": {
@@ -261,6 +261,7 @@
   },
   "checkpoint_policy": {
     "host_runtime_required": false,
+    "checkpoint_file": "checkpoint.json",
     "fingerprint_fields": [
       "inputs.backend_path",
       "inputs.frontend_path",
@@ -268,7 +269,8 @@
       "inputs.git_diff_range",
       "inputs.change_context_path",
       "inputs.focus_files",
-      "inputs.focus_apis",
+      "inputs.user_stories",
+      "inputs.flow_chains",
       "inputs.runner_mode",
       "inputs.framework"
     ],
@@ -279,7 +281,8 @@
       "inputs.git_diff_range",
       "inputs.change_context_path",
       "inputs.focus_files",
-      "inputs.focus_apis",
+      "inputs.user_stories",
+      "inputs.flow_chains",
       "inputs.runner_mode",
       "inputs.framework"
     ],

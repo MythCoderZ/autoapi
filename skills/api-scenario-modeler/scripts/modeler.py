@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import glob as glob_mod
+import hashlib
 import json
 import logging
 import os
@@ -37,23 +38,34 @@ log = logging.getLogger("modeler")
 _AUTH_FORCE_PATHS = ("/logout", "/refresh", "/me")
 
 # 环境依赖校验：bootstrap 位于 api-test-pipeline/（编排层），子项目单独运行也引用之。
+# 注意：不在导入期 sys.exit()——那会把导入本模块的进程（测试/编排/复用方）一起杀掉；
+# 只记录标志，由 main() 入口统一以 rc=3 退出。
+_DEPS_OK = True
 try:
     _root = Path(__file__).resolve().parent.parent.parent  # API 根
     sys.path.insert(0, str(_root / "api-test-pipeline"))
     from bootstrap import ensure_deps
     if not ensure_deps():
         log.error("核心依赖缺失且自动安装失败，请手动安装：pip install PyYAML")
-        sys.exit(3)
+        _DEPS_OK = False
 except ImportError:
     log.error("bootstrap 缺失，无法校验依赖；请确认 api-test-pipeline 包含 bootstrap.py")
+    _DEPS_OK = False
 
 # P0-4: 引入 pairwise 组合生成器
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    from pairwise import generate_pairwise, load_params_from_registry
+    from pairwise import (
+        generate_pairwise,
+        generate_pairwise_meta as _pairwise_meta,
+        load_params_from_registry,
+    )
 except ImportError:
     generate_pairwise = None
     load_params_from_registry = None
+
+    def _pairwise_meta(params):
+        return {"combinations": [], "degraded": False, "note": ""}
 
 
 def _load_json(fp: str) -> dict:
@@ -233,6 +245,19 @@ def _extract_entity_name(path: str) -> str:
 
 # ── Step 0: focus_apis 解析 ──────────────────────────────────────────
 
+def _safe_regex(pattern: str) -> "re.Pattern[str] | None":
+    """编译用户传入的 focus 模式；非法正则返回 None，由调用方退化为字面量匹配。
+
+    --focus 允许直接写接口 id 或含特殊字符的路径，历史上 re.match/re.search
+    遇到非法正则会抛 re.error 让整个建模中断；这里改为告警 + 降级。
+    """
+    try:
+        return re.compile(pattern)
+    except re.error as exc:
+        log.warning("  focus 模式不是合法正则，按字面量匹配: %s (%s)", pattern, exc)
+        return None
+
+
 def parse_focus_apis(focus_arg: str | None, change_context: dict | None, registry: dict) -> list[str] | None:
     if focus_arg:
         if os.path.isfile(focus_arg):
@@ -242,7 +267,11 @@ def parse_focus_apis(focus_arg: str | None, change_context: dict | None, registr
                 return raw
         if "," in focus_arg:
             return [f.strip() for f in focus_arg.split(",") if f.strip()]
-        ids = [i["id"] for i in registry["interfaces"] if re.match(focus_arg, i["id"])]
+        rx = _safe_regex(focus_arg)
+        if rx is None:
+            ids = [i["id"] for i in registry["interfaces"] if i["id"].startswith(focus_arg)]
+        else:
+            ids = [i["id"] for i in registry["interfaces"] if rx.match(i["id"])]
         if ids:
             return ids
         return [focus_arg]
@@ -255,13 +284,15 @@ def filter_interfaces(interfaces: list[dict], focus_apis: list[str] | None) -> l
     if not focus_apis:
         return interfaces
     focus_set = set(focus_apis)
+    # 预编译一次，非法正则退化为字面量子串匹配
+    patterns = [(raw, _safe_regex(raw)) for raw in focus_apis]
     matched = []
     for i in interfaces:
         if i["id"] in focus_set:
             matched.append(i)
             continue
-        for pat in focus_apis:
-            if re.search(pat, i["id"]):
+        for raw, rx in patterns:
+            if (rx.search(i["id"]) if rx else raw in i["id"]):
                 matched.append(i)
                 break
     return matched
@@ -668,8 +699,10 @@ def _path_param_has_producer(intf: dict, registry: dict | None = None) -> bool:
     return False
 
 
-# A3：仅在 --implicit-rules 开启时用 registry 的隐式约束修正断言；默认关，产物不变。
-_IMPLICIT_RULES = False
+# A3：用 registry 的隐式约束修正断言（如逻辑删除表）。默认与 CLI --implicit-rules
+# 保持一致（开启）；作为库被导入时也走同一默认值，避免两条入口口径不同。
+# 继承 --no-implicit-rules 可关闭，恢复历史断言口径。
+_IMPLICIT_RULES = True
 
 
 def _soft_delete_column(table: str, registry: dict | None) -> str:
@@ -1240,6 +1273,20 @@ def _pick_enum_value(enum_values: list[str], method: str) -> tuple[str, str, boo
     return str(enum_values[0]), "enum_declared_order", True
 
 
+def _touched_table_names(intf: dict) -> list[str]:
+    """把 db.tables_touched 归一化为表名列表。
+
+    产物里该字段既可能是字符串，也可能是 {table, operation} 字典（detector 现行格式）；
+    直接拿元素当字典 key 会抛 TypeError（unhashable dict），这里统一取值。
+    """
+    names: list[str] = []
+    for t in ((intf.get("db") or {}).get("tables_touched") or []):
+        name = t.get("table", "") if isinstance(t, dict) else str(t)
+        if name:
+            names.append(name)
+    return names
+
+
 def _unique_columns_for(intf: dict, registry: dict | None) -> set[str]:
     """D2：本接口涉及表的唯一键列（小写），未探测到则为空集。"""
     if not _DATA_CONTRACT or not registry:
@@ -1247,7 +1294,7 @@ def _unique_columns_for(intf: dict, registry: dict | None) -> set[str]:
     tables = ((registry.get("implicit_constraints") or {}).get("tables") or {})
     if not tables:
         return set()
-    touched = [t for t in ((intf.get("db") or {}).get("tables_touched") or []) if t]
+    touched = _touched_table_names(intf)
     scope = {t: tables[t] for t in touched if t in tables} if touched else tables
     cols: set[str] = set()
     for info in scope.values():
@@ -1530,7 +1577,8 @@ def _build_default_body(intf: dict, registry: dict | None = None,
         # D8：唯一键字段发请求前先自检"是否已存在"，避免撞唯一索引产生 409 假失败
         if (_DATA_CONTRACT and precheck_out is not None
                 and unique_cols and fname.lower() in unique_cols):
-            table = ((intf.get("db") or {}).get("tables_touched") or [""])[0]
+            _touched = _touched_table_names(intf)
+            table = _touched[0] if _touched else ""
             precheck_out.append({
                 "kind": "unique_absent", "field": fname,
                 "table": table, "column": fname,
@@ -1673,7 +1721,11 @@ def generate_functional_scenarios(stories: list[dict], registry: dict, odg: dict
 
 
 def _match_story_to_scenario(story: dict, all_intfs: list[dict], odg: dict, registry: dict) -> dict | None:
-    sid = story.get("id") or story.get("story_id") or f"story_{abs(hash(json.dumps(story, ensure_ascii=False))) % 100000}"
+    # P2：hash() 受 PYTHONHASHSEED 影响，跨进程不稳定；改用 sha1 保证 story_id 可复现
+    sid = (story.get("id") or story.get("story_id")
+           or "story_" + hashlib.sha1(
+               json.dumps(story, ensure_ascii=False, sort_keys=True).encode("utf-8")
+           ).hexdigest()[:10])
     title = story.get("title") or story.get("name") or story.get("description") or sid
     steps_def = story.get("steps", [])
     priority = story.get("priority", "P1")
@@ -1756,7 +1808,12 @@ def _build_pairwise_steps(intf: dict, registry: dict, idx_offset: int = 0,
         params = load_params_from_registry(intf)
     if params and generate_pairwise:
         try:
-            combos = generate_pairwise(params)
+            # B2：用 meta 版本，截断（每接口最多 20 组合）时显式告警，不再静默宣称 pairwise 全覆盖
+            gen = _pairwise_meta(params)
+            combos = gen.get("combinations") or []
+            if gen.get("degraded"):
+                log.warning("  pairwise 覆盖降级 %s: %s", intf.get("id", ""),
+                            gen.get("note") or "存在未覆盖参数对")
         except ValueError:
             combos = []
         for ci, combo in enumerate(combos[:20]):  # 限制每个接口最多 20 个组合
@@ -2019,6 +2076,201 @@ def _build_single_interface_scenario(intf: dict, login_ep: str, registry: dict) 
     return scenario
 
 
+# ── Step 0.9: Breaking Change 感知（R9）──────────────────────────────
+
+def load_breaking_changes(path: str | None) -> dict:
+    """读取 impact-analyzer 的 diff_report.json，返回 R9 需要的视图。
+
+    只做「可判定的修正」：剔除已删除接口 + 输出 Breaking Change 摘要供人工确认；
+    字段级自动补默认值属推断行为，统一进入 clarifications 交由人工确认。
+    """
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        report = _load_json(path)
+    except (OSError, ValueError) as exc:
+        log.warning("diff_report 读取失败（跳过 Breaking Change 感知）: %s", exc)
+        return {}
+    removed_apis = {
+        c.get("api") for c in (report.get("removed") or [])
+        if isinstance(c, dict) and c.get("type") == "interface_removed" and c.get("api")
+    }
+    return {
+        "path": path,
+        "summary": report.get("summary") or {},
+        "breaking": [c for c in (report.get("breaking_changes") or []) if isinstance(c, dict)],
+        "major": [c for c in (report.get("major_changes") or []) if isinstance(c, dict)],
+        "removed_apis": removed_apis,
+    }
+
+
+def _breaking_summary(breaking: dict) -> str:
+    if not breaking:
+        return "未提供 diff_report"
+    summary = breaking.get("summary") or {}
+    return (f"新增 {summary.get('added_interfaces', 0)} / "
+            f"删除 {summary.get('removed_interfaces', 0)} / "
+            f"变更 {summary.get('changed_interfaces', 0)} / "
+            f"breaking {summary.get('breaking_changes', len(breaking.get('breaking') or []))}")
+
+
+# ── Step 8: 建模说明 / 覆盖率缺口（R10 / R11）────────────────────────
+
+def _scenario_steps(scenarios: list[dict]) -> list[dict]:
+    return [st for sc in scenarios for st in (sc.get("steps") or [])
+            if isinstance(st, dict)]
+
+
+def _covered_api_ids(scenarios: list[dict]) -> set[str]:
+    return {st.get("_api_id") for st in _scenario_steps(scenarios) if st.get("_api_id")}
+
+
+def _covered_db_tables(scenarios: list[dict]) -> set[str]:
+    return {da.get("table") for st in _scenario_steps(scenarios)
+            for da in (st.get("db_asserts") or [])
+            if isinstance(da, dict) and da.get("table")}
+
+
+def _registry_tables(registry: dict) -> set[str]:
+    return {op.get("table") for intf in (registry.get("interfaces") or [])
+            for op in ((intf.get("db") or {}).get("tables_touched") or [])
+            if isinstance(op, dict) and op.get("table")}
+
+
+def _pct(covered: int, total: int) -> str:
+    return f"{covered / total * 100:.1f}%" if total else "n/a"
+
+
+def _scenario_edges(scenarios: list[dict]) -> set[tuple[str, str]]:
+    """场景内相邻步骤的接口对（用于 ODG 边覆盖统计）。"""
+    pairs: set[tuple[str, str]] = set()
+    for sc in scenarios:
+        ids = [st.get("_api_id") for st in (sc.get("steps") or [])
+               if isinstance(st, dict) and st.get("_api_id")]
+        pairs.update(zip(ids, ids[1:]))
+    return pairs
+
+
+def write_modeling_notes(out_dir: Path, registry: dict, odg: dict,
+                         scenarios: list[dict], strategy: str,
+                         breaking: dict) -> Path:
+    """R10：建模说明（拓扑图 + 场景清单 + 变量流转 + Breaking Change 摘要）。"""
+    covered = _covered_api_ids(scenarios)
+    total = len(registry.get("interfaces") or [])
+    ctx_refs = [(st.get("name"), c.get("ref")) for st in _scenario_steps(scenarios)
+                for c in (st.get("consumes_context") or []) if isinstance(c, dict)]
+    lines = [
+        "# 场景建模说明",
+        "",
+        f"> 建模时间：{dt.datetime.now(dt.timezone.utc).isoformat()}",
+        f"> 建模策略：{strategy}",
+        f"> 产出场景数：{len(scenarios)}（覆盖接口 {len(covered)} / {total}）",
+        f"> Breaking Change 感知：{_breaking_summary(breaking)}",
+        "",
+        "## 一、ODG 拓扑（最多展示 60 条边）",
+        "",
+        "```mermaid",
+        "graph LR",
+    ]
+    edges = [e for e in (odg.get("edges") or []) if isinstance(e, dict)][:60]
+    for idx, e in enumerate(edges):
+        lines.append(f'  n{idx}a["{e.get("from", "")}"] --> n{idx}b["{e.get("to", "")}"]')
+    if not edges:
+        lines.append("  empty[无 ODG 边]")
+    lines += ["```", "", "## 二、场景清单", "",
+              "| 场景 | 优先级 | 步骤数 | 覆盖接口数 | DB 断言数 |",
+              "|---|---|---|---|---|"]
+    for sc in scenarios:
+        steps = [st for st in (sc.get("steps") or []) if isinstance(st, dict)]
+        apis = {st.get("_api_id") for st in steps if st.get("_api_id")}
+        db_cnt = sum(len(st.get("db_asserts") or []) for st in steps)
+        lines.append(f"| {sc.get('scenario_id', '')} | {sc.get('priority', '')} | "
+                     f"{len(steps)} | {len(apis)} | {db_cnt} |")
+    lines += ["", "## 三、变量流转（param_flows → ctx 引用）", ""]
+    if ctx_refs:
+        for step_name, ref in ctx_refs[:100]:
+            lines.append(f"- `{step_name}` ← `{ref}`")
+    else:
+        lines.append("无跨接口变量注入。")
+    lines += ["", "## 四、Breaking Change 摘要", ""]
+    if breaking.get("breaking") or breaking.get("major"):
+        lines += ["| 级别 | 类型 | 接口 | 说明 |", "|---|---|---|---|"]
+        for level, items in (("breaking", breaking.get("breaking") or []),
+                             ("major", breaking.get("major") or [])):
+            for c in items[:100]:
+                detail = c.get("field") or c.get("detail") or c.get("message") or ""
+                lines.append(f"| {level} | {c.get('type', '')} | {c.get('api', '')} | {detail} |")
+    else:
+        lines.append("无 breaking / major 变更。")
+    lines += ["", "## 五、证据说明", "",
+              "- 本节场景由 ODG 拓扑 / CRUD 模板自动编排，定位为**补充覆盖**。",
+              "- 业务验收以人工确认的 `flow_chains.yaml`（scenarios/flow）为准。",
+              ""]
+    path = out_dir / "modeling_notes.md"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+def write_coverage_gap_report(out_dir: Path, registry: dict, odg: dict,
+                              scenarios: list[dict]) -> Path:
+    """R11：覆盖率缺口报告（接口 / DB 表 / HTTP method / ODG 边）。"""
+    all_interfaces = registry.get("interfaces") or []
+    covered_apis = _covered_api_ids(scenarios)
+    # 去重：registry 可能含重复 id（多入口/合并产物），分母必须按唯一接口计
+    all_api_ids = sorted({i.get("id") for i in all_interfaces if i.get("id")})
+    uncovered_apis = [i for i in all_api_ids if i not in covered_apis]
+    all_tables = _registry_tables(registry)
+    covered_tables = _covered_db_tables(scenarios)
+    uncovered_tables = sorted(all_tables - covered_tables)
+    all_methods = {i.get("method", "").upper() for i in all_interfaces if i.get("method")}
+    covered_methods = {st.get("method", "").upper() for st in _scenario_steps(scenarios)
+                       if st.get("method")}
+    odg_edges = {(e.get("from"), e.get("to")) for e in (odg.get("edges") or [])
+                 if isinstance(e, dict)
+                 and e.get("type") not in ("auth_required", "auth_flow")}
+    covered_edges = _scenario_edges(scenarios)
+    uncovered_edges = sorted(odg_edges - covered_edges)
+    lines = [
+        "# 覆盖率缺口报告",
+        "",
+        f"> 报告时间：{dt.datetime.now(dt.timezone.utc).isoformat()}",
+        f"> 场景总数：{len(scenarios)}",
+        f"> API 总数：{len(all_api_ids)}",
+        f"> DB 表总数：{len(all_tables)}",
+        "",
+        "## 一、总体覆盖率",
+        "",
+        "| 维度 | 已覆盖 | 总计 | 覆盖率 |",
+        "|---|---|---|---|",
+        f"| 接口（ODG 节点） | {len(covered_apis & set(all_api_ids))} | "
+        f"{len(all_api_ids)} | {_pct(len(covered_apis & set(all_api_ids)), len(all_api_ids))} |",
+        f"| DB 表 | {len(covered_tables)} | {len(all_tables)} | "
+        f"{_pct(len(covered_tables), len(all_tables))} |",
+        f"| HTTP Method | {len(covered_methods)} | {len(all_methods)} | "
+        f"{_pct(len(covered_methods), len(all_methods))} |",
+        f"| ODG 数据依赖边（不含 auth 边） | {len(covered_edges & odg_edges)} | {len(odg_edges)} | "
+        f"{_pct(len(covered_edges & odg_edges), len(odg_edges))} |",
+        "",
+        "## 二、未覆盖接口清单（最多 200 条）",
+        "",
+    ]
+    if uncovered_apis:
+        lines += ["| 接口 |", "|---|"]
+        lines += [f"| {api_id} |" for api_id in uncovered_apis[:200]]
+    else:
+        lines.append("无缺口。")
+    lines += ["", "## 三、未覆盖 DB 表清单", ""]
+    lines += ([f"- `{t}`" for t in uncovered_tables[:200]] or ["无缺口。"])
+    lines += ["", "## 四、ODG 未覆盖边（最多 200 条）", ""]
+    lines += ([f"- {src} → {dst}" for src, dst in uncovered_edges[:200]] or ["无缺口。"])
+    lines += ["", "## 五、反例缺口", "",
+              "反例（exceptions[] → 反例 step）在 modeler 内生成；负向场景由 "
+              "api-negative-scenario-modeler 负责，缺口见其报告。", ""]
+    path = out_dir / "coverage_gap_report.md"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
 # ── 主入口 ──────────────────────────────────────────────────────────
 
 def main() -> int:
@@ -2086,6 +2338,11 @@ def main() -> int:
                          "交 needs_input 门控（该步默认不发送，需人工补数；默认关闭）")
     args = ap.parse_args()
 
+    # 依赖门禁（rc=3）：导入期只记录标志，这里统一退出，避免导入方被 sys.exit 杀掉
+    if not _DEPS_OK:
+        log.error("依赖校验未通过，终止建模（rc=3）")
+        return 3
+
     global _IMPLICIT_RULES, _DATA_CONTRACT, _FK_NEEDS_INPUT
     _IMPLICIT_RULES = args.implicit_rules
     _DATA_CONTRACT = args.data_contract
@@ -2131,12 +2388,24 @@ def main() -> int:
     target_interfaces = filter_interfaces(all_interfaces, focus_apis)
     log.info("  目标接口: %d / %d", len(target_interfaces), len(all_interfaces))
 
+    # R9：消费 diff_report.json —— 已删除接口不再建模；breaking 明细进入待澄清项
+    breaking = load_breaking_changes(args.diff_report)
+    if breaking:
+        removed_apis = breaking.get("removed_apis") or set()
+        if removed_apis:
+            before = len(target_interfaces)
+            target_interfaces = [i for i in target_interfaces if i.get("id") not in removed_apis]
+            log.info("  R9 剔除已移除接口: %d 个（剩余 %d）",
+                     before - len(target_interfaces), len(target_interfaces))
+        log.info("  R9 Breaking Change: %s", _breaking_summary(breaking))
+
     log.info("Step 0.7: strategy 自动选择")
     stories = parse_user_stories(args.user_stories)
     strategy = decide_strategy(args.strategy, args.user_stories, focus_apis)
     log.info("  strategy = %s  user_stories = %d 条", strategy, len(stories))
 
     written = []
+    generated_scenarios: list[dict] = []
 
     if strategy in ("odg_topology", "auto"):
         log.info("策略 odg_topology: 生成主链路场景")
@@ -2156,6 +2425,7 @@ def main() -> int:
             _save_yaml(str(fp), sc)
             written.append(fp)
             log.info("  ✓ %s", fp.name)
+        generated_scenarios.extend(scenarios)
 
     if strategy == "functional_binding" or (strategy == "auto" and stories):
         log.info("策略 functional_binding: 生成功能场景")
@@ -2166,6 +2436,7 @@ def main() -> int:
             _save_yaml(str(fp), sc)
             written.append(fp)
             log.info("  ✓ %s", fp.name)
+        generated_scenarios.extend(scenarios)
 
     log.info("Step 5: Pairwise 单接口场景")
     pairwise = generate_pairwise_scenarios(target_interfaces, registry, odg)
@@ -2174,6 +2445,7 @@ def main() -> int:
         fp = pairwise_dir / f"{sc['scenario_id']}.yaml"
         _save_yaml(str(fp), sc)
         written.append(fp)
+    generated_scenarios.extend(pairwise)
     log.info("  ✓ %d 个 pairwise 场景", len(pairwise))
 
     # P1-9: path_inference 级幻影表只进 clarifications，不生成 DB 断言
@@ -2193,9 +2465,30 @@ def main() -> int:
         clarification_lines.append("")
         for table, api_id in phantom[:200]:
             clarification_lines.append(f"- `{table}` ← {api_id}（路径推断，需人工确认表名）")
-    else:
+    if breaking.get("breaking") or breaking.get("major"):
+        clarification_lines.append("")
+        clarification_lines.append("## Breaking Change（来自 diff_report，需人工确认影响）")
+        clarification_lines.append("")
+        for c in (breaking.get("breaking") or [])[:100]:
+            detail = c.get("field") or c.get("detail") or c.get("message") or ""
+            clarification_lines.append(
+                f"- 🔴 `{c.get('type', '')}` {c.get('api', '')} {detail}".rstrip())
+        for c in (breaking.get("major") or [])[:100]:
+            detail = c.get("field") or c.get("detail") or c.get("message") or ""
+            clarification_lines.append(
+                f"- 🟧 `{c.get('type', '')}` {c.get('api', '')} {detail}".rstrip())
+    if len(clarification_lines) == 2:
         clarification_lines.append("无待澄清项。")
     (out_dir / "clarifications.md").write_text("\n".join(clarification_lines) + "\n", encoding="utf-8")
+
+    # R10 / R11：建模说明与覆盖率缺口报告（失败不阻断主流程）
+    try:
+        notes_path = write_modeling_notes(out_dir, registry, odg,
+                                          generated_scenarios, strategy, breaking)
+        gap_path = write_coverage_gap_report(out_dir, registry, odg, generated_scenarios)
+        log.info("  ✓ %s / %s", notes_path.name, gap_path.name)
+    except Exception as exc:  # 非阻断辅助产物：失败只告警
+        log.warning("modeling_notes / coverage_gap_report 生成失败（不影响场景产物）: %s", exc)
 
     # flow 附加阶段：默认开启，只写独立目录；任何失败静默降级，不影响主流程与退出码。
     if args.flow:

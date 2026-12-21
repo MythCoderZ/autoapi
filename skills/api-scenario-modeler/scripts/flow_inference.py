@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import Any
 
 from flow_chain import normalize_path
+from flow_data import singular_key as _singular_token
 from flow_relations import lookup as relation_lookup, touch as relation_touch
 
 # 分页/技术字段不参与 body 自动映射（与方案一致）
@@ -583,7 +584,7 @@ def _entity_id_source(step_interfaces: list[dict], idx: int, name: str,
         producer = step_interfaces[p_idx]
         entity = _entity_of(producer.get("full_path") or producer.get("path") or "")
         entity = str(entity or "").lower()
-        if not entity or not (entity == stem or entity.rstrip("s") == stem
+        if not entity or not (entity == stem or _singular_token(entity) == stem
                               or entity == stem + "s"):
             continue
         if not _response_has_id(producer):

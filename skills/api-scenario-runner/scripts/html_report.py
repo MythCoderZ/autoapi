@@ -155,8 +155,10 @@ def render(input_dir: Path, runner_dir: Path) -> str:
                        "不可当作本轮证据。</div>")
     if execution.get("rerun_merged"):
         ri = execution["rerun_merged"]
-        banners.append(f"<div class='banner'>失败子集重跑：本轮执行 {ri.get('rerun_scenarios')} 个，"
-                       f"结转 {ri.get('carried_scenarios')} 个。</div>")
+        # S3：这两个计数来自 JSON 输入，可能被污染为字符串/HTML，必须转义
+        banners.append(f"<div class='banner'>失败子集重跑：本轮执行 "
+                       f"{_esc(ri.get('rerun_scenarios'))} 个，"
+                       f"结转 {_esc(ri.get('carried_scenarios'))} 个。</div>")
 
     sections = [
         ("执行概览", "".join(cards) + "".join(banners)),

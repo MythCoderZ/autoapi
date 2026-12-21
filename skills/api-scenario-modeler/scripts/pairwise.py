@@ -24,73 +24,204 @@ def _normalize(value: Any) -> str:
     return str(value)
 
 
+def _pair_key(i: int, vi: Any, j: int, vj: Any) -> tuple[int, str, int, str]:
+    """参数对唯一键（i<j 归一），避免 (a,b) 与 (b,a) 重复计数。"""
+    if i < j:
+        return (i, _normalize(vi), j, _normalize(vj))
+    return (j, _normalize(vj), i, _normalize(vi))
+
+
+def _pair_gain(combo: list, uncovered: set) -> int:
+    """当前组合可新覆盖的未覆盖 pair 数（None 位置不参与）。"""
+    gain = 0
+    n = len(combo)
+    for i in range(n):
+        if combo[i] is None:
+            continue
+        for j in range(i + 1, n):
+            if combo[j] is None:
+                continue
+            if _pair_key(i, combo[i], j, combo[j]) in uncovered:
+                gain += 1
+    return gain
+
+
+def _greedy_fill(seed: dict[int, Any], all_values: list[list[Any]],
+                 uncovered: set) -> list:
+    """以 seed 为固定位置，逐参数贪心填满组合（增量构造，不物化全笛卡尔积）。"""
+    n = len(all_values)
+    combo: list = [None] * n
+    for idx, val in seed.items():
+        if 0 <= idx < n:
+            combo[idx] = val
+    for i in range(n):
+        if combo[i] is not None:
+            continue
+        best_val, best_gain = all_values[i][0], -1
+        for value in all_values[i]:
+            combo[i] = value
+            gain = _pair_gain(combo, uncovered)
+            if gain > best_gain:
+                best_val, best_gain = value, gain
+        combo[i] = best_val
+    return combo
+
+
+def _satisfy_constraints(combo: list, all_values: list[list[Any]], check) -> list | None:
+    """单值替换修复：约束不满足时逐参数尝试其它取值（有界，确定性）。"""
+    if check(tuple(combo)):
+        return combo
+    for idx in range(len(combo)):
+        original = combo[idx]
+        for value in all_values[idx]:
+            if value == original:
+                continue
+            combo[idx] = value
+            if check(tuple(combo)):
+                return combo
+        combo[idx] = original
+    return None
+
+
+def _pairs_needed(all_values: list[list[Any]]) -> set[tuple[int, str, int, str]]:
+    pairs: set[tuple[int, str, int, str]] = set()
+    for i, j in itertools.combinations(range(len(all_values)), 2):
+        for vi in all_values[i]:
+            for vj in all_values[j]:
+                pairs.add(_pair_key(i, vi, j, vj))
+    return pairs
+
+
+def _uncovered_detail(uncovered: set, param_names: list[str]) -> list[dict[str, Any]]:
+    return [
+        {"param_a": param_names[i], "value_a": vi,
+         "param_b": param_names[j], "value_b": vj}
+        for (i, vi, j, vj) in sorted(uncovered)[:200]
+    ]
+
+
+def generate_pairwise_meta(
+    parameters: dict[str, list[Any]],
+    constraints: list[str] | None = None,
+    max_combinations: int | None = None,
+) -> dict[str, Any]:
+    """生成 pairwise 覆盖集并返回覆盖度元信息（B2：截断/无解时显式标 degraded）。
+
+    与 generate_pairwise 的区别：不物化全笛卡尔积（B1），改用"未覆盖 pair 派生种子
+    + 贪心填充"的增量构造；返回结果里给出未覆盖 pair 清单，避免截断后仍宣称 pairwise。
+    """
+    param_names = list(parameters.keys())
+    if len(parameters) < 2:
+        single = {name: values[0] for name, values in parameters.items() if values}
+        return {
+            "combinations": [single] if single else [],
+            "degraded": False,
+            "total_pairs": 0,
+            "covered_pairs": 0,
+            "uncovered_pairs": [],
+            "note": "",
+            "algorithm": "single_parameter",
+        }
+
+    all_values = [list(parameters[p]) for p in param_names]
+    if any(not vals for vals in all_values):
+        raise ValueError("No valid combinations after filtering constraints")
+
+    pairs_needed = _pairs_needed(all_values)
+    total_pairs = len(pairs_needed)
+    index_of = {name: i for i, name in enumerate(param_names)}
+    check = _compile_constraints(constraints, index_of, all_values) if constraints else None
+    norm_lookup = [{_normalize(v): v for v in vals} for vals in all_values]
+
+    selected: list[tuple] = []
+    uncovered = pairs_needed.copy()
+    while uncovered:
+        if max_combinations and len(selected) >= max_combinations:
+            break
+        best_combo: list | None = None
+        best_gain = 0
+        # 种子只来自当前未覆盖 pair（最多 64 个），候选规模与参数量线性相关
+        for key in itertools.islice(uncovered, 64):
+            i, vi, j, vj = key
+            seed = {i: norm_lookup[i].get(vi, all_values[i][0]),
+                    j: norm_lookup[j].get(vj, all_values[j][0])}
+            combo = _greedy_fill(seed, all_values, uncovered)
+            if check is not None:
+                combo = _satisfy_constraints(combo, all_values, check)
+                if combo is None:
+                    continue
+            gain = _pair_gain(combo, uncovered)
+            if gain > best_gain:
+                best_combo, best_gain = combo, gain
+        if best_combo is None or best_gain <= 0:
+            break
+        selected.append(tuple(best_combo))
+        for key in list(uncovered):
+            i, vi, j, vj = key
+            if _normalize(best_combo[i]) == vi and _normalize(best_combo[j]) == vj:
+                uncovered.discard(key)
+
+    note = ""
+    if uncovered and max_combinations:
+        note = (f"max_combinations={max_combinations} 截断："
+                f"{len(uncovered)}/{total_pairs} 个参数对未覆盖（结果标记 degraded）")
+    elif uncovered:
+        note = (f"约束无解或种子耗尽：{len(uncovered)}/{total_pairs} 个参数对未覆盖"
+                f"（结果标记 degraded）")
+    return {
+        "combinations": [dict(zip(param_names, combo)) for combo in selected],
+        "degraded": bool(uncovered),
+        "total_pairs": total_pairs,
+        "covered_pairs": total_pairs - len(uncovered),
+        "uncovered_pairs": _uncovered_detail(uncovered, param_names),
+        "note": note,
+        "algorithm": "incremental_greedy",
+    }
+
+
 def generate_pairwise(
     parameters: dict[str, list[Any]],
     constraints: list[str] | None = None,
     max_combinations: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Generate pairwise covering set using greedy algorithm.
+    """生成 pairwise 覆盖集（只返回组合列表；覆盖度详情见 generate_pairwise_meta）。"""
+    return generate_pairwise_meta(parameters, constraints, max_combinations)["combinations"]
 
-    Args:
-        parameters: {"param_name": [value1, value2, ...], ...}
-        constraints: list of constraint expressions (PICT-style IF/THEN).
-            Supported syntax:
-                IF [P1] = "v1" THEN [P2] <> "v2";
-                IF [P1] IN {"v1","v2"} THEN [P3] = "v3";
-        max_combinations: hard cap on output size.
 
-    Returns:
-        list of parameter dicts, each covering all its parameter values.
-    """
-    if len(parameters) < 2:
-        return [{name: values[0] for name, values in parameters.items()}]
-
+def _meta_from_combinations(
+    parameters: dict[str, list[Any]],
+    combos: list[Any],
+    max_combinations: int | None = None,
+    algorithm: str = "covertable",
+) -> dict[str, Any]:
+    """把外部算法（covertable）产出的组合换算成统一的覆盖度元信息。"""
     param_names = list(parameters.keys())
     all_values = [list(parameters[p]) for p in param_names]
-    index_of = {name: i for i, name in enumerate(param_names)}
-
-    if constraints:
-        constraint_fn = _compile_constraints(constraints, index_of, all_values)
-    else:
-        constraint_fn = None
-
-    combos = list(itertools.product(*all_values))
-    if constraint_fn:
-        combos = [c for c in combos if constraint_fn(c)]
-    if not combos:
-        raise ValueError("No valid combinations after filtering constraints")
-
-    pairs_needed: set[tuple[int, str, int, str]] = set()
-    for i, j in itertools.combinations(range(len(param_names)), 2):
-        for vi, vj in itertools.product(all_values[i], all_values[j]):
-            pairs_needed.add((i, _normalize(vi), j, _normalize(vj)))
-
-    selected: list[tuple] = []
-    uncovered = pairs_needed.copy()
-
-    while uncovered:
+    pairs_needed = _pairs_needed(all_values)
+    covered: set[tuple[int, str, int, str]] = set()
+    selected: list[dict] = []
+    for combo in combos:
         if max_combinations and len(selected) >= max_combinations:
             break
-        best_combo = None
-        best_gain = -1
-        for combo in combos:
-            gain = 0
-            for i, j in itertools.combinations(range(len(param_names)), 2):
-                pair = (i, _normalize(combo[i]), j, _normalize(combo[j]))
-                if pair in uncovered:
-                    gain += 1
-            if gain > best_gain:
-                best_gain = gain
-                best_combo = combo
-                if gain == len(uncovered):
-                    break
-        if best_combo is None or best_gain == 0:
-            break
-        selected.append(best_combo)
+        if isinstance(combo, dict):
+            row = {name: combo.get(name) for name in param_names}
+        else:
+            row = dict(zip(param_names, combo))
+        selected.append(row)
+        vals = [row.get(name) for name in param_names]
         for i, j in itertools.combinations(range(len(param_names)), 2):
-            uncovered.discard((i, _normalize(best_combo[i]), j, _normalize(best_combo[j])))
-
-    return [dict(zip(param_names, combo)) for combo in selected]
+            covered.add(_pair_key(i, vals[i], j, vals[j]))
+    uncovered = pairs_needed - covered
+    return {
+        "combinations": selected,
+        "degraded": bool(uncovered),
+        "total_pairs": len(pairs_needed),
+        "covered_pairs": len(pairs_needed) - len(uncovered),
+        "uncovered_pairs": _uncovered_detail(uncovered, param_names),
+        "note": (f"{len(uncovered)}/{len(pairs_needed)} 个参数对未覆盖（结果标记 degraded）"
+                 if uncovered else ""),
+        "algorithm": algorithm,
+    }
 
 
 def generate_pairwise_constrained(
@@ -114,40 +245,53 @@ def generate_pairwise_constrained(
     Returns:
         list of parameter dicts。若 covertable 不可用，等价于 generate_pairwise。
     """
-    try:
-        if use_covertable and len(parameters) >= 2:
-            # 延迟导入：covertable 是可选依赖
-            import covertable  # noqa: F401  (仅探活)
+    return generate_pairwise_constrained_meta(
+        parameters, constraints, max_combinations, use_covertable)["combinations"]
 
-            result = _generate_with_covertable(parameters, constraints, max_combinations)
-            if result is not None:
-                return result
-            # 求解返回 None（无可行解）时回退自研
-    except ImportError:
-        pass  # covertable 未安装 → 降级
-    except Exception:
-        pass  # 任何 covertable 异常 → 降级（不因可选依赖中断）
 
-    return generate_pairwise(parameters, constraints, max_combinations)
+def generate_pairwise_constrained_meta(
+    parameters: dict[str, list[Any]],
+    constraints: list[str] | None = None,
+    max_combinations: int | None = None,
+    use_covertable: bool = True,
+) -> dict[str, Any]:
+    """约束版 pairwise 的带覆盖度版本（B2：截断时同样标注 degraded）。"""
+    if use_covertable and len(parameters) >= 2:
+        try:
+            combos = _generate_with_covertable(parameters, constraints)
+        except ImportError:
+            combos = None
+        except Exception:  # 可选依赖异常一律降级，不影响主流程
+            combos = None
+        if combos:
+            return _meta_from_combinations(parameters, combos, max_combinations)
+    return generate_pairwise_meta(parameters, constraints, max_combinations)
+
+
+def _covertable_entrypoint():
+    """探测 covertable 的真实公开入口（各版本导出名不同，缺失则返回 None）。
+
+    历史实现固定 `from covertable import generate`，该导出并不存在，导致
+    ImportError 被吞、增强分支永远降级到自研实现；这里按常见导出名依次探测。
+    """
+    import covertable
+
+    for name in ("pairwise", "generate", "make", "Coverter", "Covertable"):
+        obj = getattr(covertable, name, None)
+        if obj is not None and (callable(obj) or hasattr(obj, "make")):
+            return obj
+    return None
 
 
 def _generate_with_covertable(
     parameters: dict[str, list[Any]],
     constraints: list[str] | None,
-    max_combinations: int | None,
-) -> list[dict[str, Any]] | None:
-    """调用 covertable 生成约束满足的 pairwise 覆盖集。
+) -> list[Any] | None:
+    """调用 covertable 生成约束满足的 pairwise 覆盖集；不可用/无解返回 None。"""
+    entry = _covertable_entrypoint()
+    if entry is None:
+        return None
 
-    covertable 的谓词模型：每个参数值组合满足约束返回 True/False/None（三值逻辑）。
-    我们将其 constraints 转换为 covertable 接受的谓词集合；若 covertable 的公开
-    API 与预期不符（版本差异），抛出异常由上层降级。
-
-    Returns:
-        combinations list，或 None（covertable 判定无可行组合）。
-    """
-    from covertable import generate as _covertable_generate  # 常见 API: covertable.generate
-
-    # covertable 约束为 callable(combination: dict) -> bool|None
     constraint_fns: list = []
     if constraints:
         for text in constraints:
@@ -155,17 +299,29 @@ def _generate_with_covertable(
             if fn is not None:
                 constraint_fns.append(fn)
 
-    # 兜底：covertable.generate 签名随版本不同，尝试常见调用形态
-    try:
-        combos = _covertable_generate(parameters, constraints=constraint_fns)
-    except TypeError:
-        combos = _covertable_generate(parameters, constraint_fns)
+    param_names = list(parameters.keys())
+    all_values = [list(parameters[p]) for p in param_names]
+    attempts = [
+        lambda: entry(parameters, constraints=constraint_fns or None),
+        lambda: entry(all_values, constraints=constraint_fns or None),
+        lambda: entry(parameters, constraint_fns),
+        lambda: entry(all_values, constraint_fns),
+    ]
+    for call in attempts:
+        try:
+            combos = call()
+        except TypeError:
+            continue
+        if not combos:
+            return None
+        return [_to_dict_combo(c, param_names) for c in combos]
+    return None
 
-    if not combos:
-        return None
-    if max_combinations and len(combos) > max_combinations:
-        combos = combos[:max_combinations]
-    return list(combos)
+
+def _to_dict_combo(combo: Any, param_names: list[str]) -> dict:
+    if isinstance(combo, dict):
+        return dict(combo)
+    return dict(zip(param_names, combo))
 
 
 def _compile_covertable_constraint(text: str):
@@ -422,6 +578,28 @@ def _extract_values_from_field(field: dict[str, Any]) -> list[Any]:
     return values
 
 
+def _result_payload(params: dict, constraints: list[str], max_combinations: int | None) -> dict:
+    """CLI 输出载荷：显式给出 pairwise 覆盖度与 degraded 标记（B2）。"""
+    meta = generate_pairwise_meta(params, constraints, max_combinations)
+    full = _count_full_combinations(params)
+    return {
+        "parameters_covered": list(params.keys()),
+        "total_combinations_full": full,
+        "total_combinations_pairwise": len(meta["combinations"]),
+        "reduction_ratio": round(1 - len(meta["combinations"]) / max(full, 1), 3),
+        "degraded": meta["degraded"],
+        "pair_coverage": {
+            "total_pairs": meta["total_pairs"],
+            "covered_pairs": meta["covered_pairs"],
+            "coverage_rate": (round(meta["covered_pairs"] / meta["total_pairs"], 4)
+                              if meta["total_pairs"] else 1.0),
+        },
+        "uncovered_pairs": meta["uncovered_pairs"],
+        "degradation_note": meta["note"],
+        "combinations": meta["combinations"],
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", help="JSON file with parameter definitions")
@@ -440,25 +618,11 @@ def main() -> int:
         if params is None:
             print("Not enough enumerable parameters for pairwise (need >= 2)", file=sys.stderr)
             return 1
-        result = generate_pairwise(params, args.constraints, args.max)
-        output = {
-            "interface_id": interface.get("id", "unknown"),
-            "parameters_covered": list(params.keys()),
-            "total_combinations_full": _count_full_combinations(params),
-            "total_combinations_pairwise": len(result),
-            "reduction_ratio": round(1 - len(result) / max(_count_full_combinations(params), 1), 3),
-            "combinations": result,
-        }
+        output = {"interface_id": interface.get("id", "unknown"),
+                  **_result_payload(params, args.constraints, args.max)}
     elif args.inline:
         params = json.loads(args.inline)
-        result = generate_pairwise(params, args.constraints, args.max)
-        output = {
-            "parameters_covered": list(params.keys()),
-            "total_combinations_full": _count_full_combinations(params),
-            "total_combinations_pairwise": len(result),
-            "reduction_ratio": round(1 - len(result) / max(_count_full_combinations(params), 1), 3),
-            "combinations": result,
-        }
+        output = _result_payload(params, args.constraints, args.max)
     elif args.input:
         with open(args.input, encoding="utf-8") as f:
             data = json.load(f)
@@ -468,14 +632,7 @@ def main() -> int:
         else:
             params = data
             constraints = args.constraints
-        result = generate_pairwise(params, constraints, args.max)
-        output = {
-            "parameters_covered": list(params.keys()),
-            "total_combinations_full": _count_full_combinations(params),
-            "total_combinations_pairwise": len(result),
-            "reduction_ratio": round(1 - len(result) / max(_count_full_combinations(params), 1), 3),
-            "combinations": result,
-        }
+        output = _result_payload(params, constraints, args.max)
     else:
         parser.print_help()
         return 2

@@ -113,7 +113,13 @@ DB 写操作后自动追加 db_asserts（INSERT→exists, UPDATE→eq, DELETE→
 
 ### Step 7：Breaking Change 感知（R9）
 
-`diff_report.json` → 被移除接口剔除、新增必填字段补默认值、auth 规则变化更新 auth_ref。
+消费 `--diff-report`（impact-analyzer 的 `diff_report.json`）：
+
+- `removed[type=interface_removed]` 中的接口不再产出场景（已删除契约不再建模）；
+- `breaking_changes` / `major_changes` 明细写入 `clarifications.md` 与 `modeling_notes.md`，交由人工确认影响；
+- 字段级「新增必填字段补默认值」「auth 规则变化更新 auth_ref」属推断行为，不自动改写场景，统一进待澄清项。
+
+未提供 `--diff-report` 时行为与历史保持一致（不做任何 Breaking Change 修正）。
 
 ### Step 8：产出 + 自检 + 待澄清项
 
@@ -134,7 +140,7 @@ DB 写操作后自动追加 db_asserts（INSERT→exists, UPDATE→eq, DELETE→
 | R6 | 反例场景自动生成 | ✅ 本 Skill |
 | R7 | 异步接口 poll_until 标记 | ✅ 本 Skill |
 | R8 | DB 写后 db_asserts 自动追加 | ✅ 本 Skill |
-| R9 | Breaking Change 感知修正 | ✅ 本 Skill |
+| R9 | Breaking Change 感知修正（剔除已移除接口；breaking/major 明细进 clarifications 与 modeling_notes，字段级自动改写需人工确认） | ✅ 本 Skill |
 | R10 | Mermaid 拓扑图生成 | ✅ 本 Skill |
 | R11 | 覆盖率缺口报告 | ✅ 本 Skill |
 | R12 | 负向场景自动注入 | ❌ → api-negative-scenario-modeler |

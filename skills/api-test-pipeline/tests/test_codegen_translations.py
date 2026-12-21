@@ -32,7 +32,8 @@ def _load_codegen_module():
         spec.loader.exec_module(mod)
         return mod
     except Exception as exc:
-        pytest.skip(f"codegen_runner 导入失败: {exc}")
+        # T2: 导入失败必须 fail 而不是 skip —— 曾被 skip 掩盖，导致翻译契约实际无人守护
+        pytest.fail(f"codegen_runner 导入失败（不应跳过）: {exc}")
 
 
 class TestJsonpathOperators:

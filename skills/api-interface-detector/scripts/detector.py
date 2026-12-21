@@ -281,6 +281,10 @@ def _find_project_root(start: str) -> str | None:
     return deepest_root
 
 
+# 构建产物/依赖目录名：逐层过滤（不可能是 Java 包名）
+_ALWAYS_SKIP_DIRS = {"target", "build", ".git", ".idea", "__pycache__", ".mvn", ".gradle", "node_modules"}
+
+
 def _detect_all_java_roots(root: str) -> list[str]:
     """检测 Maven/Gradle 多模块项目，返回所有包含 src/main/java 的根目录列表。"""
     roots: list[str] = []
@@ -299,7 +303,7 @@ def _detect_all_java_roots(root: str) -> list[str]:
         #   ALWAYS_SKIP: 每一层都过滤（构建产物目录名，不可能是 Java 包名）
         #   TOPLEVEL_SKIP: 只过滤项目根目录下的模块名（不能在深层过滤，否则会误杀
         #                  正常 Java 包路径如 cn.com.mfish.demo）
-        ALWAYS_SKIP = {"target", "build", ".git", ".idea", "__pycache__", ".mvn", ".gradle", "node_modules"}
+        ALWAYS_SKIP = _ALWAYS_SKIP_DIRS
         TOPLEVEL_SKIP = {"demo", "example", "sample", "starter", "sandbox"}
         for dirpath, dirnames, _ in os.walk(project_root):
             depth = os.path.relpath(dirpath, project_root).count(os.sep)
@@ -1329,8 +1333,9 @@ def _confirm_response_constraints(
                 for extra in llm_extra:
                     if extra.get("field") and extra.get("confirmed"):
                         confirmed.append(extra)
-        except Exception:
-            pass  # LLM 不可用 → 静默回退规则确认
+        except Exception as exc:
+            # LLM 不可用 → 回退规则确认（不阻断），但留下原因便于排查
+            log.debug("LLM 语义确认失败，回退规则确认: %s", exc)
     return confirmed
 
 
@@ -4118,7 +4123,7 @@ def _infer_param_flows(interfaces: list[dict]) -> list[dict]:
         if not all_params:
             return
 
-        entity_singular = _path_prefix(p_intf).rstrip("s")
+        entity_singular = singularize(_path_prefix(p_intf))
         param_name = ""
         for pp in all_params:
             pname = pp.get("name", "") if isinstance(pp, dict) else pp
@@ -4321,8 +4326,13 @@ def main() -> int:
     # ── P3-3: 多框架自动检测 ──
     try:
         from framework_adapters import auto_detect_adapter
-        all_project_files = list(glob_java_files(backend)) + \
-                           [str(p) for p in Path(backend).rglob("*.py")]
+        # C7: 复用 Step 1 已扫描的 java_files（focus 模式下不再全量 glob 一遍）；
+        # .py 文件按构建产物目录过滤，避免 target/venv 里的脚本混进框架探测。
+        _py_files = [
+            str(p) for p in Path(backend).rglob("*.py")
+            if not (set(p.parts) & _ALWAYS_SKIP_DIRS)
+        ]
+        all_project_files = list(java_files) + _py_files
         adapter = auto_detect_adapter(all_project_files)
         log.info("  P3-3 framework detect: %s", adapter.name)
     except Exception:
@@ -4371,7 +4381,8 @@ def main() -> int:
     exception_mappings = scan_exception_handlers(java_files)
 
     log.info("Step 2.7: Mapper XML 扫描")
-    mapper_xmls = _glob_mapper_xmls(backend)
+    # C8: 复用 Step 2 预扫描得到的 XML 列表，避免重复遍历整棵源码树
+    mapper_xmls = mapper_xmls_pre
     if mapper_xmls:
         xml_mapper_data = scan_mapper_xmls(mapper_xmls)
     else:

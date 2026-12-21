@@ -174,6 +174,15 @@ def _collect_var_refs(value: Any) -> list[str]:
     return sorted(set(refs))
 
 
+# 第零批（假绿修复）：正向步骤的字段级业务断言操作符。
+# 这些断言失败代表「响应字段与契约不一致」，属被测服务业务缺陷；
+# not_exists 归负向/可选字段语义，由 _classify_failure 的负向分支处理，不在此列。
+_BUSINESS_FIELD_OPERATORS = {
+    "eq", "ne", "in", "gt", "ge", "lt", "le", "contains", "regex",
+    "exists", "type", "len_eq", "len_gt", "len_ge", "len_le", "count_eq",
+}
+
+
 def _classify_failure(sr: dict, step: dict, prev_steps: list[dict],
                       env_blocked_heuristic: bool = True) -> dict:
     if sr.get("failure_classification"):
@@ -236,10 +245,12 @@ def _classify_failure(sr: dict, step: dict, prev_steps: list[dict],
 
     for a in sr.get("assertions", []):
         if not a.get("passed", True):
-            if a.get("type") == "json_schema":
+            # B5：assertion_engine 产出的类型是 "schema"，历史判断写的是 "json_schema"，
+            # 导致 schema 断言失败永远走不到该分类分支（死代码）；两种写法都兼容。
+            if a.get("type") in ("schema", "json_schema"):
                 return {
                     "category": "env_drift",
-                    "evidence": [f"schema 断言失败: {a.get('error', '')[:200]}"],
+                    "evidence": [f"schema 断言失败: {(a.get('error') or a.get('details') or '')[:200]}"],
                     "confidence": 0.75,
                 }
 
@@ -306,6 +317,38 @@ def _classify_failure(sr: dict, step: dict, prev_steps: list[dict],
                                  "服务端未拒绝非法输入"],
                     "confidence": 0.8,
                 }
+
+    # 第零批（假绿修复）：HTTP 状态符合预期、仅字段断言失败 → 业务缺陷。
+    # 此前这类失败一律落到 unknown 观察项，聚合阶段被降级为 passed_with_skips、退出码 0，
+    # 使「期望业务码 0、实际 1001」「期望金额 100、实际 99」等真实业务错误被吞成绿灯。
+    # 环境受阻/鉴权/参数校验/前置传染已在上方各分支先行拦截；
+    # 负向步骤（服务端本该拒绝）与推断型步骤的失败语义不同，不在此列。
+    _tags = step.get("tags") or []
+    _is_negative_step = "negative" in _tags or "inference" in _tags
+    _status_matched = expected_status is None or (
+        isinstance(expected_status, int) and actual_status == expected_status
+    ) or (
+        isinstance(expected_status, list) and actual_status in expected_status
+    )
+    if not _is_negative_step and step.get("evidence_kind", "fact") != "inference" \
+            and _status_matched:
+        _field_fails = [
+            a for a in sr.get("assertions", [])
+            if not a.get("passed", True)
+            and a.get("type") in ("jsonpath", "header")
+            and a.get("operator", "eq") in _BUSINESS_FIELD_OPERATORS
+        ]
+        if _field_fails:
+            return {
+                "category": "real_bug",
+                "evidence": [
+                    f"{a.get('path') or a.get('name')} {a.get('operator', 'eq')} "
+                    f"期望 {a.get('expected')!r}，实际 {a.get('actual')!r}"
+                    for a in _field_fails[:3]
+                ] + [f"共 {len(_field_fails)} 条业务字段断言失败"
+                     f"（HTTP {actual_status} 符合预期，响应字段与契约不一致）"],
+                "confidence": 0.85,
+            }
 
     return {
         "category": "unknown",
@@ -629,14 +672,21 @@ def execute_step(step: dict, base_url: str, vars_pool: VariablesPool,
             last_response = resp
             # 失败根因诊断（diagnose.py）需要请求上下文复现失败；仅记录脱敏后的
             # 请求头/查询/请求体，供失败明细持久化，不影响执行逻辑。
+            # P0-1：此处曾用未脱敏的 req_query / req_body 覆盖上方写入的脱敏值，
+            # 导致密码、token 等明文落入 execution_report.json；三处统一走脱敏函数。
             step_report["request_headers"] = _redact_headers(send_headers)
-            step_report["request_query"] = req_query
-            step_report["request_body"] = req_body
+            step_report["request_query"] = redact_payload(req_query)
+            step_report["request_body"] = redact_payload(req_body)
         except requests.RequestException as exc:
             last_exception = str(exc)
-            if attempt < max_attempts:
+            # S6：非幂等方法（POST/PATCH 等）在网络异常下无法判断服务端是否已处理，
+            # 重试可能重复造数；一律不重试，直接按 environment_unavailable 记录。
+            if method in _IDEMPOTENT_METHODS and attempt < max_attempts:
                 time.sleep(interval_ms / 1000.0)
                 continue
+            if attempt < max_attempts and method not in _IDEMPOTENT_METHODS:
+                log.warning("非幂等接口 %s %s 网络异常，不重试（避免重复造数）: %s",
+                            method, path, exc)
             break
 
         if poll_until and not on_error_only:
@@ -691,8 +741,10 @@ def execute_step(step: dict, base_url: str, vars_pool: VariablesPool,
             resp_body = resp.json()
             vars_pool.set_context_response(api_id, resp_body)
             step_report["context_produced"] = api_id
-        except Exception:
-            pass
+        except Exception as exc:
+            # 响应不是合法 JSON 时该步无法产出上下文，后续依赖会走 dependency_unresolved；
+            # 这里留痕，便于区分「接口坏了」和「场景串联断了」
+            log.debug("步骤 %s 响应无法解析为 JSON，跳过上下文产出: %s", api_id, exc)
 
     all_assertions: list[dict] = []
     all_assertions.append(run_status_assertion(resp, assertions, vars_pool))

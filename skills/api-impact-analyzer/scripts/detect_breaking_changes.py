@@ -113,11 +113,52 @@ def get_git_file(repo: Path, rev: str, file_path: str) -> dict | None:
 
 
 def get_git_diff_files(repo: Path, rev_range: str) -> set[str]:
-    try:
-        output = run_git(repo, "diff", "--name-only", rev_range)
-    except RuntimeError:
-        return set()
+    # P0-3：range 非法时不再静默返回空集合（会被当成"无变更"），由调用方显式报错。
+    output = run_git(repo, "diff", "--name-only", rev_range, "--")
     return {line.strip() for line in output.splitlines() if line.strip()}
+
+
+def _rev_sha(repo: Path, rev: str) -> str:
+    """解析 revision 为 commit sha，无法解析时显式报错而非降级。"""
+    try:
+        return run_git(repo, "rev-parse", "--verify", f"{rev}^{{commit}}").strip()
+    except RuntimeError as exc:
+        raise RuntimeError(f"无法解析 git revision '{rev}': {exc}") from exc
+
+
+def resolve_git_base(repo: Path, rev_range: str) -> str:
+    """解析 revision range，返回到旧版契约的基准 revision（commit sha）。
+
+    - 三点 `A...B`：基准取 `git merge-base(A, B)`。若直接用 A（旧实现取
+      `split("..")[0]`），三点 range 的基准会错成旧分支自身，diff 口径失真，
+      Breaking Change 检测静默漏报。
+    - 两点 `A..B`：基准即 A；A 为空（如 `..HEAD`）时显式报错，
+      空 base 会让 `git show ":file"` 失败 → old={} → 全部接口被判为新增。
+    - 单 revision：基准为该 revision 指向的提交。
+    """
+    raw = (rev_range or "").strip()
+    if not raw:
+        raise RuntimeError("git range 为空，无法对比旧版契约")
+    if "..." in raw:
+        left, _, right = raw.partition("...")
+        left = left.strip() or "HEAD"
+        right = right.strip() or "HEAD"
+        left_sha = _rev_sha(repo, left)
+        _rev_sha(repo, right)
+        base = run_git(repo, "merge-base", left_sha, right).strip()
+        if not base:
+            raise RuntimeError(f"无法计算 {left}...{right} 的 merge-base（无公共祖先）")
+        return base
+    if ".." in raw:
+        left, _, right = raw.partition("..")
+        left = left.strip()
+        right = right.strip() or "HEAD"
+        if not left:
+            raise RuntimeError(
+                f"git range '{rev_range}' 缺少基准 revision（应写成 `main..HEAD`）")
+        _rev_sha(repo, right)
+        return _rev_sha(repo, left)
+    return _rev_sha(repo, raw)
 
 
 def detect_from_registry(old: dict, new: dict) -> dict[str, Any]:
@@ -272,7 +313,9 @@ def detect_via_git(repo: Path, rev_range: str, output_path: str | None) -> dict[
     registry_candidates = [f for f in files_changed if f.endswith("api_registry.json")]
     openapi_candidates = [f for f in files_changed if f.endswith("openapi.json")]
 
-    base_rev = rev_range.split("..")[0] if ".." in rev_range else "HEAD~1"
+    # P0-3：用 git merge-base 显式求基准（三点 range 取公共祖先），
+    # 空 base / 无法解析的 revision 直接抛错，不再静默把 Breaking Change 归零。
+    base_rev = resolve_git_base(repo, rev_range)
 
     if registry_candidates:
         old_registry = get_git_file(repo, base_rev, registry_candidates[0]) or {}
@@ -320,7 +363,11 @@ def main() -> int:
     if args.git:
         if not args.repo or not args.range:
             parser.error("--git 模式需要 --repo 和 --range")
-        result = detect_via_git(Path(args.repo), args.range, args.output)
+        try:
+            result = detect_via_git(Path(args.repo), args.range, args.output)
+        except RuntimeError as exc:
+            sys.stderr.write(f"ERROR: {exc}\n")
+            return 3
     elif args.old and args.new:
         old = load_json(args.old)
         new = load_json(args.new)

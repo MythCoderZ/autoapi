@@ -71,19 +71,32 @@ _FK_RE = re.compile(
     re.IGNORECASE,
 )
 _CREATE_TABLE_NAME_RE = re.compile(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?(\w+)`?", re.IGNORECASE)
+_ALTER_TABLE_NAME_RE = re.compile(
+    r"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?`?(\w+)`?", re.IGNORECASE)
 
 
 def _extract_fks_from_ddl(ddl: str) -> list[tuple[str, str]]:
-    """从 CREATE TABLE DDL 中正则解析 FK 关系，返回 [(child_table, parent_table), ...]。"""
+    """从 CREATE TABLE / ALTER TABLE DDL 中解析 FK 关系，返回 [(child_table, parent_table), ...]。
+
+    B8：按语句分段解析。旧实现用 `ddl[:fk.start()]` 找最近的 CREATE TABLE，
+    一份 ddl 含多张表时，位于末尾的 `ALTER TABLE ... FOREIGN KEY` 会把 child
+    错误归到最后一张 CREATE TABLE 上；分段后 CREATE 段取自身表名、ALTER 段取
+    ALTER 的目标表名。
+    """
     if not ddl:
         return []
     fks: list[tuple[str, str]] = []
-    for m in _FK_RE.finditer(ddl):
-        parent = m.group(1)
-        child_m = _CREATE_TABLE_NAME_RE.search(ddl[: m.start()])
-        child = child_m.group(1) if child_m else ""
-        if child and parent and child != parent:
-            fks.append((child, parent))
+    for stmt in ddl.split(";"):
+        if not stmt.strip():
+            continue
+        header = _CREATE_TABLE_NAME_RE.search(stmt) or _ALTER_TABLE_NAME_RE.search(stmt)
+        child = header.group(1) if header else ""
+        if not child:
+            continue
+        for m in _FK_RE.finditer(stmt):
+            parent = m.group(1)
+            if parent and child != parent and (child, parent) not in fks:
+                fks.append((child, parent))
     return fks
 
 
@@ -108,6 +121,22 @@ def _is_same_entity(a: str, b: str) -> bool:
 
 # ── 证据状态：claim(confidence) 与 verdict(state) 分离 ──
 EDGE_STATES = ("unverified", "supported", "rejected", "flaky")
+
+# ── 边置信度口径（统一命名，避免魔法数散落各处漂移） ──
+CONF_AUTH_DEFAULT = 0.9        # auth_flow 可信时 auth_required 边的置信度
+CONF_AUTH_SUSPICIOUS = 0.3     # login_endpoint 可疑时的降级置信度
+CONF_FACT_THRESHOLD = 0.7      # >= 该阈值才算 fact 证据
+CONF_AUTH_FLOW = 0.95          # register → login 链
+CONF_INFERENCE_DEFAULT = 0.7   # 参数流 / DB 共现等推断边
+CONF_RESOURCE_SAME_TABLE = 0.75  # 同表写→读共享边
+
+# 破环时单轮最多删除的 param_match 边数：批量删但限幅，避免一次切掉过多依赖
+_MAX_PARAM_EDGE_REMOVAL_PER_ROUND = 100
+
+# 调用图落盘的截断上限（防止超大仓库把 change_context 撑爆）
+MAX_CALL_GRAPH_NODES = 2000
+MAX_CALL_GRAPH_EDGES = 2000
+MAX_IMPACT_PATHS = 200
 
 _EDGE_EXPECTATIONS = {
     "auth_flow": "登录成功后应能访问需要鉴权的接口；失败返回 401/403",
@@ -155,29 +184,47 @@ def build_odg(registry: dict) -> dict:
     in_degree: dict[str, int] = {i["id"]: 0 for i in interfaces}
     adj: dict[str, list[str]] = {i["id"]: [] for i in interfaces}
 
-    auth_flow = registry.get("auth_flow", {})
-    login_ep_raw = auth_flow.get("login_endpoint", "")
-    register_ep_raw = auth_flow.get("register_endpoint", "")
+    # edges / adj / in_degree 为共享可变状态，由各段辅助函数按原有顺序原地追加
+    _build_auth_edges(registry, interfaces, edges, adj, in_degree)
+    _build_param_flow_edges(registry, edges, adj, in_degree)
+    _build_ngram_param_edges(interfaces, edges, adj, in_degree)
+    _build_group_inference_edges(interfaces, intf_by_id, edges, adj, in_degree)
+    _build_db_cooccurrence_edges(interfaces, edges, adj, in_degree)
+    _build_fk_reference_edges(registry, interfaces, edges, adj, in_degree)
 
-    # login_endpoint/register_endpoint 可能是旧 id 格式（不带 @controller:line 后缀），做模糊匹配
-    def _resolve_ep(raw_id: str) -> str:
-        if not raw_id:
-            return ""
-        if raw_id in adj:
-            return raw_id
-        # 尝试 method+path 前缀匹配
-        prefix = raw_id.split("@")[0]   # POST /admin/
-        for iid in adj:
-            if iid.startswith(prefix + "@") or iid == prefix:
-                return iid
+    # ── P1-3 MoreST Resource 节点建模 ──
+    resource_nodes, node_resource_meta = _build_resource_model(
+        registry, interfaces, intf_by_id, edges, adj, in_degree)
+
+    has_cycle, topo = _finalize_odg_graph(edges, adj, in_degree)
+    nodes = _build_odg_nodes(interfaces, node_resource_meta)
+    return _assemble_odg_result(nodes, edges, topo, has_cycle, resource_nodes)
+
+
+def _resolve_ep(raw_id: str, adj: dict[str, list[str]]) -> str:
+    """login_endpoint/register_endpoint 可能是旧 id 格式（不带 @controller:line 后缀），做模糊匹配。"""
+    if not raw_id:
         return ""
+    if raw_id in adj:
+        return raw_id
+    # 尝试 method+path 前缀匹配
+    prefix = raw_id.split("@")[0]   # POST /admin/
+    for iid in adj:
+        if iid.startswith(prefix + "@") or iid == prefix:
+            return iid
+    return ""
 
-    login_ep = _resolve_ep(login_ep_raw)
-    register_ep = _resolve_ep(register_ep_raw)
+
+def _build_auth_edges(registry: dict, interfaces: list[dict], edges: list[dict],
+                      adj: dict[str, list[str]], in_degree: dict[str, int]) -> None:
+    """auth_flow / auth_required 边（含 login_endpoint 质量门禁与置信度降级）。"""
+    auth_flow = registry.get("auth_flow", {})
+    login_ep = _resolve_ep(auth_flow.get("login_endpoint", ""), adj)
+    register_ep = _resolve_ep(auth_flow.get("register_endpoint", ""), adj)
 
     # ── P0 质量门禁：校验 auth_flow 的 login_endpoint 是否可信 ──
     _auth_quality_warning = None
-    _auth_confidence = 0.9  # 默认
+    _auth_confidence = CONF_AUTH_DEFAULT
     if login_ep:
         _login_path_lower = login_ep.lower()
         _suspicious_kw = ("checkloginname", "unique", "exist", "select", "find",
@@ -186,7 +233,7 @@ def build_odg(registry: dict) -> dict:
                           "code", "authinfo", "checklogin")
         if any(kw in _login_path_lower for kw in _suspicious_kw):
             _auth_quality_warning = f"login_endpoint 可疑（含业务关键词）: {login_ep}"
-            _auth_confidence = 0.3  # 大幅降级，避免污染下游
+            _auth_confidence = CONF_AUTH_SUSPICIOUS  # 大幅降级，避免污染下游
 
     for i in interfaces:
         if i["auth_required"] and login_ep:
@@ -195,7 +242,7 @@ def build_odg(registry: dict) -> dict:
                     "from": login_ep, "to": i["id"],
                     "type": "auth_required",
                     "confidence": _auth_confidence,
-                    "evidence_kind": "fact" if _auth_confidence >= 0.7 else "suspicious",
+                    "evidence_kind": "fact" if _auth_confidence >= CONF_FACT_THRESHOLD else "inference",
                     "source": "auth_flow",  # 新增：标识边来自 auth_flow 推断
                 })
                 adj[login_ep].append(i["id"])
@@ -204,7 +251,7 @@ def build_odg(registry: dict) -> dict:
     if register_ep and login_ep:
         edges.append({
             "from": register_ep, "to": login_ep,
-            "type": "auth_flow", "confidence": 0.95, "evidence_kind": "fact",
+            "type": "auth_flow", "confidence": CONF_AUTH_FLOW, "evidence_kind": "fact",
             "source": "auth_flow",
         })
         adj[register_ep].append(login_ep)
@@ -214,17 +261,24 @@ def build_odg(registry: dict) -> dict:
         log.warning("  ⚠ ODG auth_flow 质量: %s — auth_required 边已降级为 confidence=%.1f",
                     _auth_quality_warning, _auth_confidence)
 
+
+def _build_param_flow_edges(registry: dict, edges: list[dict],
+                            adj: dict[str, list[str]], in_degree: dict[str, int]) -> None:
+    """registry.param_flows → param_match 边。"""
     for pf in registry.get("param_flows", []):
         frm_raw = pf.get("from", {}).get("api", "")
         to_raw = pf.get("to", {}).get("api", "")
-        frm = _resolve_ep(frm_raw)
-        to = _resolve_ep(to_raw)
+        frm = _resolve_ep(frm_raw, adj)
+        to = _resolve_ep(to_raw, adj)
         if frm and to and frm != to and frm in adj and to in adj:
-            edges.append({"from": frm, "to": to, "type": "param_match", "param": pf.get("to", {}).get("param", ""), "confidence": 0.7, "evidence_kind": "inference", "source": "param_flows"})
+            edges.append({"from": frm, "to": to, "type": "param_match", "param": pf.get("to", {}).get("param", ""), "confidence": CONF_INFERENCE_DEFAULT, "evidence_kind": "inference", "source": "param_flows"})
             adj[frm].append(to)
             in_degree[to] += 1
 
-    # ── P1-1: n-gram + 同义词表近似匹配补边 ──
+
+def _build_ngram_param_edges(interfaces: list[dict], edges: list[dict],
+                             adj: dict[str, list[str]], in_degree: dict[str, int]) -> None:
+    """P1-1: n-gram + 同义词表近似匹配补边（限定同 domain / 同 controller）。"""
     # 边界约束: 只在同一个 domain 或同一个 controller 内补 param_match 边，
     # 避免 "订单修改" 和 "商品查询" 因都有 id/name 字段而误连。
     existing_pairs: set[tuple[str, str]] = {(e["from"], e["to"]) for e in edges if e["type"] == "param_match"}
@@ -282,7 +336,7 @@ def build_odg(registry: dict) -> dict:
                             r_types.get(_normalize_field(rp), "")):
                         continue
                     matched, conf, ev = _fields_match(wp, rp)
-                    if matched and conf >= 0.70:
+                    if matched and conf >= CONF_FACT_THRESHOLD:
                         edges.append({
                             "from": w["id"], "to": r["id"],
                             "type": "param_match", "param": rp,
@@ -302,8 +356,11 @@ def build_odg(registry: dict) -> dict:
     if ngram_added:
         log.info("  P1-1 n-gram + 同义词表补边 (domain 内): +%d 条 param_match", ngram_added)
 
-    # ── P2-1: 规则引擎模糊对兜底 ──
-    # 同表/同 entity 的 producer→consumer 语义推断，补 param_inferred 边
+
+def _build_group_inference_edges(interfaces: list[dict], intf_by_id: dict[str, dict],
+                                 edges: list[dict], adj: dict[str, list[str]],
+                                 in_degree: dict[str, int]) -> None:
+    """P2-1: 同表/同 entity 的 producer→consumer 语义推断，兜底补 param_inferred 边。"""
     # 优先级低于 param_match/db_write，仅在前两步都没发现时兜底
     p21_added = 0
     param_match_pairs = {(e["from"], e["to"]) for e in edges if e["type"] in ("param_match", "param_inferred")}
@@ -358,6 +415,10 @@ def build_odg(registry: dict) -> dict:
     if p21_added:
         log.info("  P2-1 规则引擎兜底: +%d 条 param_inferred (同表/同 entity 语义推断)", p21_added)
 
+
+def _build_db_cooccurrence_edges(interfaces: list[dict], edges: list[dict],
+                                 adj: dict[str, list[str]], in_degree: dict[str, int]) -> None:
+    """同表 INSERT→READ/UPDATE/DELETE 共现补 db_write 边。"""
     tables_touched: dict[str, list[str]] = {}
     for i in interfaces:
         for t in i.get("db", {}).get("tables_touched", []):
@@ -378,15 +439,19 @@ def build_odg(registry: dict) -> dict:
                     in_degree[r] += 1
             for u in updaters:
                 if w != u:
-                    edges.append({"from": w, "to": u, "type": "db_write", "table": tbl, "confidence": 0.7, "evidence_kind": "inference", "source": "db_cooccurrence"})
+                    edges.append({"from": w, "to": u, "type": "db_write", "table": tbl, "confidence": CONF_INFERENCE_DEFAULT, "evidence_kind": "inference", "source": "db_cooccurrence"})
                     adj[w].append(u)
                     in_degree[u] += 1
             for d in deleters:
                 if w != d:
-                    edges.append({"from": w, "to": d, "type": "db_write", "table": tbl, "confidence": 0.7, "evidence_kind": "inference", "source": "db_cooccurrence"})
+                    edges.append({"from": w, "to": d, "type": "db_write", "table": tbl, "confidence": CONF_INFERENCE_DEFAULT, "evidence_kind": "inference", "source": "db_cooccurrence"})
                     adj[w].append(d)
                     in_degree[d] += 1
 
+
+def _build_fk_reference_edges(registry: dict, interfaces: list[dict], edges: list[dict],
+                              adj: dict[str, list[str]], in_degree: dict[str, int]) -> None:
+    """registry.cross_table_deps → fk_reference 边（子表写操作依赖父表接口）。"""
     for dep in registry.get("cross_table_deps", []):
         from_tbl = dep.get("from", "")
         to_tbl = dep.get("to", "")
@@ -403,7 +468,10 @@ def build_odg(registry: dict) -> dict:
                                 in_degree[i["id"]] += 1
 
     # ── P1-3 MoreST Resource 节点建模 ──
-    resource_nodes: list[dict] = []
+
+
+def _collect_table_fks(registry: dict) -> list[tuple[str, str]]:
+    """收集 DDL 中的 FK 与 detector 产出的 cross_table_deps，合并为 (child, parent) 列表。"""
     table_fks: list[tuple[str, str]] = []
 
     for tbl in registry.get("tables", []):
@@ -418,8 +486,14 @@ def build_odg(registry: dict) -> dict:
         if ft and tt and (tt, ft) not in {(c, p) for c, p in table_fks}:
             table_fks.append((tt, ft))
 
+    return table_fks
+
+
+def _init_table_resources(interfaces: list[dict], table_fks: list[tuple[str, str]],
+                          resource_nodes: list[dict],
+                          intf_to_resources: dict[str, list[str]]) -> None:
+    """Step P1-3a/3b：构建 resource 节点（优先 DB 表；无 DB 数据时按路径 entity 推断）。"""
     # Step P1-3a: 构建显式 table resource（有 DB 数据）
-    intf_to_resources: dict[str, list[str]] = {}
     resource_op_map: dict[str, dict[str, str]] = {}
     for i in interfaces:
         rt = i.get("db", {}).get("tables_touched", []) or []
@@ -433,7 +507,7 @@ def build_odg(registry: dict) -> dict:
                 resource_nodes.append({
                     "id": rid,
                     "table_name": tbl_name,
-                    "entity_name": _singularize(tbl_name.rstrip("s")),
+                    "entity_name": _singularize(tbl_name),
                     "evidence_kind": "ddl" if table_fks else "detector",
                     "kind": "database_table",
                 })
@@ -463,31 +537,43 @@ def build_odg(registry: dict) -> dict:
                 })
             intf_to_resources.setdefault(i["id"], []).append(rid)
 
-    # Step P1-3c: 同表 resource 共享边（resource_same_table）
+
+def _build_same_table_edges(intf_by_id: dict[str, dict], intf_to_resources: dict[str, list[str]],
+                            edges: list[dict], adj: dict[str, list[str]],
+                            in_degree: dict[str, int]) -> tuple[dict[str, list[str]], int]:
+    """Step P1-3c：同表 resource 共享边（resource_same_table）。"""
     tbl_to_intfs: dict[str, list[str]] = {}
     for iid, rids in intf_to_resources.items():
         for rid in rids:
             tbl_to_intfs.setdefault(rid, []).append(iid)
     same_table_added = 0
+    # C4: 边去重集合在循环外预建并随新增同步，避免每对 (writer, reader) 都全量重建
+    edge_pairs: set[tuple[str, str]] = {(e["from"], e["to"]) for e in edges}
     for rid, iids in tbl_to_intfs.items():
         writers = [iid for iid in iids if intf_by_id.get(iid, {}).get("method") in ("POST", "PUT", "DELETE")]
         readers = [iid for iid in iids if intf_by_id.get(iid, {}).get("method") == "GET"]
         for w in writers:
             for r in readers:
-                if w != r and (w, r) not in {(e["from"], e["to"]) for e in edges}:
+                if w != r and (w, r) not in edge_pairs:
                     edges.append({
                         "from": w, "to": r,
                         "type": "resource_same_table",
                         "resource_id": rid,
-                        "confidence": 0.75,
+                        "confidence": CONF_RESOURCE_SAME_TABLE,
                         "source": "resource_inference",
                         "evidence_kind": "inference",
                     })
+                    edge_pairs.add((w, r))
                     adj[w].append(r)
                     in_degree[r] += 1
                     same_table_added += 1
 
-    # Step P1-3d: FK 链 resource_fk_chain（跨表依赖）
+    return tbl_to_intfs, same_table_added
+
+
+def _link_fk_resources(table_fks: list[tuple[str, str]],
+                       resource_nodes: list[dict]) -> int:
+    """Step P1-3d：FK 链（跨表依赖）的 resource 节点补齐。"""
     fk_edges_added = 0
     for child_table, parent_table in table_fks:
         parent_rid = f"tbl:{parent_table}"
@@ -495,16 +581,23 @@ def build_odg(registry: dict) -> dict:
         if not any(r["id"] == parent_rid for r in resource_nodes):
             resource_nodes.append({
                 "id": parent_rid, "table_name": parent_table,
-                "entity_name": _singularize(parent_table.rstrip("s")),
+                "entity_name": _singularize(parent_table),
                 "evidence_kind": "fk_inference", "kind": "database_table",
             })
         if not any(r["id"] == child_rid for r in resource_nodes):
             resource_nodes.append({
                 "id": child_rid, "table_name": child_table,
-                "entity_name": _singularize(child_table.rstrip("s")),
+                "entity_name": _singularize(child_table),
                 "evidence_kind": "fk_inference", "kind": "database_table",
             })
 
+    return fk_edges_added
+
+
+def _annotate_resource_nodes(resource_nodes: list[dict], tbl_to_intfs: dict[str, list[str]],
+                             intf_to_resources: dict[str, list[str]],
+                             intf_by_id: dict[str, dict]) -> None:
+    """为 resource 节点补齐 operations / produced_by / consumed_by。"""
     if resource_nodes:
         for rn in resource_nodes:
             rn_id = rn["id"]
@@ -519,7 +612,10 @@ def build_odg(registry: dict) -> dict:
             rn["produced_by"] = [iid for iid in rn_intfs if intf_by_id.get(iid, {}).get("method") in ("POST", "PUT")]
             rn["consumed_by"] = [iid for iid in rn_intfs if intf_by_id.get(iid, {}).get("method") in ("GET", "DELETE")]
 
-    # 为 operation 节点注入 resource_produces / resource_consumes 元数据（稍后写入 nodes）
+
+def _build_node_resource_meta(interfaces: list[dict], intf_to_resources: dict[str, list[str]],
+                              resource_nodes: list[dict]) -> dict[str, dict]:
+    """为 operation 节点注入 resource_produces / resource_consumes 元数据（稍后写入 nodes）。"""
     node_resource_meta: dict[str, dict] = {}
     for i in interfaces:
         meta: dict[str, list[str]] = {"resource_produces": [], "resource_consumes": []}
@@ -536,10 +632,32 @@ def build_odg(registry: dict) -> dict:
                     meta["resource_consumes"].append(rid)
         node_resource_meta[i["id"]] = meta
 
+    return node_resource_meta
+
+
+def _build_resource_model(registry: dict, interfaces: list[dict], intf_by_id: dict[str, dict],
+                          edges: list[dict], adj: dict[str, list[str]],
+                          in_degree: dict[str, int]) -> tuple[list[dict], dict[str, dict]]:
+    """P1-3a~d：resource 节点 / same_table 边 / FK 链 / operation 侧 resource 元数据。"""
+    resource_nodes: list[dict] = []
+    table_fks = _collect_table_fks(registry)
+    intf_to_resources: dict[str, list[str]] = {}
+    _init_table_resources(interfaces, table_fks, resource_nodes, intf_to_resources)
+    tbl_to_intfs, same_table_added = _build_same_table_edges(
+        intf_by_id, intf_to_resources, edges, adj, in_degree)
+    fk_edges_added = _link_fk_resources(table_fks, resource_nodes)
+    _annotate_resource_nodes(resource_nodes, tbl_to_intfs, intf_to_resources, intf_by_id)
+    node_resource_meta = _build_node_resource_meta(interfaces, intf_to_resources, resource_nodes)
+
     if resource_nodes:
         log.info("  P1-3 MoreST Resource: %d resource nodes, +%d same_table edges, %d FK chains",
                  len(resource_nodes), same_table_added, fk_edges_added)
+    return resource_nodes, node_resource_meta
 
+
+def _finalize_odg_graph(edges: list[dict], adj: dict[str, list[str]],
+                        in_degree: dict[str, int]) -> tuple[bool, list[str]]:
+    """破环 + has_cycle(Tarjan) + 拓扑序(Kahn)。"""
     _break_cycles(edges, adj, in_degree)
     # has_cycle 用 Tarjan 判断（比 Kahn 更可靠，Kahn 偶发因入度数组漏 key 误判）
     _adj_set_check: dict[str, set[str]] = {n: set(adj.get(n, [])) for n in adj}
@@ -550,7 +668,11 @@ def build_odg(registry: dict) -> dict:
     has_cycle = any(len(s) > 1 for s in _sccs)
     # 拓扑序仍用 Kahn（即使图有环也能给出部分顺序 + 环节点追加）
     _, topo = _topo_sort(adj, in_degree)
+    return has_cycle, topo
 
+
+def _build_odg_nodes(interfaces: list[dict], node_resource_meta: dict[str, dict]) -> list[dict]:
+    """构造 ODG 的 operation 节点。"""
     nodes = []
     for i in interfaces:
         meta = node_resource_meta.get(i["id"], {})
@@ -567,6 +689,12 @@ def build_odg(registry: dict) -> dict:
             "resource_consumes": meta.get("resource_consumes", []),
         })
 
+    return nodes
+
+
+def _assemble_odg_result(nodes: list[dict], edges: list[dict], topo: list[str],
+                         has_cycle: bool, resource_nodes: list[dict]) -> dict:
+    """组装结果：边装饰 + 轻量调用图 + resource 节点。"""
     decorate_edges(edges)
 
     call_graph_edges = [
@@ -682,7 +810,7 @@ def _break_cycles(edges: list[dict],
 
         if weak_type == "param_match" and len(batch) > 1:
             # param_match 批量删，最多每次删 100 条，避免过度切割
-            victims = batch[:100]
+            victims = batch[:_MAX_PARAM_EDGE_REMOVAL_PER_ROUND]
         else:
             victims = [removable[0]]
 
@@ -696,40 +824,59 @@ def _break_cycles(edges: list[dict],
 
 
 def _tarjan_scc(nodes: list[str], adj: dict[str, set[str]]) -> list[list[str]]:
+    """Tarjan 强连通分量（迭代实现）。
+
+    原递归版本在接口数达到数千时会触发 RecursionError；迭代版用显式栈保存
+    (节点, 邻接迭代器) 帧，语义与递归版一致，并对邻居排序保证结果稳定。
+    """
     index_counter = [0]
-    stack = []
-    lowlink = {}
-    index = {}
-    on_stack = {}
+    stack: list[str] = []
+    lowlink: dict[str, int] = {}
+    index: dict[str, int] = {}
+    on_stack: dict[str, bool] = {}
     result: list[list[str]] = []
 
-    def strongconnect(v):
-        index[v] = index_counter[0]
-        lowlink[v] = index_counter[0]
+    for root in nodes:
+        if root in index:
+            continue
+        index[root] = lowlink[root] = index_counter[0]
         index_counter[0] += 1
-        stack.append(v)
-        on_stack[v] = True
+        stack.append(root)
+        on_stack[root] = True
+        work: list[tuple[str, Any]] = [(root, iter(sorted(adj.get(root, set()))))]
 
-        for w in adj.get(v, set()):
-            if w not in index:
-                strongconnect(w)
-                lowlink[v] = min(lowlink[v], lowlink[w])
-            elif on_stack.get(w, False):
-                lowlink[v] = min(lowlink[v], index[w])
-
-        if lowlink[v] == index[v]:
-            comp = []
-            while True:
-                w = stack.pop()
-                on_stack[w] = False
-                comp.append(w)
-                if w == v:
+        while work:
+            v, it = work[-1]
+            advanced = False
+            for w in it:
+                if w not in index:
+                    # 发现新节点：入栈并压入子帧，等其处理完再回填 lowlink
+                    index[w] = lowlink[w] = index_counter[0]
+                    index_counter[0] += 1
+                    stack.append(w)
+                    on_stack[w] = True
+                    work.append((w, iter(sorted(adj.get(w, set())))))
+                    advanced = True
                     break
-            result.append(comp)
+                if on_stack.get(w, False):
+                    lowlink[v] = min(lowlink[v], index[w])
+            if advanced:
+                continue
 
-    for v in nodes:
-        if v not in index:
-            strongconnect(v)
+            # v 的所有邻居已处理完，收尾当前 SCC
+            work.pop()
+            if lowlink[v] == index[v]:
+                comp: list[str] = []
+                while True:
+                    w = stack.pop()
+                    on_stack[w] = False
+                    comp.append(w)
+                    if w == v:
+                        break
+                result.append(comp)
+            if work:
+                parent = work[-1][0]
+                lowlink[parent] = min(lowlink[parent], lowlink[v])
     return result
 
 
@@ -1162,11 +1309,12 @@ def _propagate_indirect_impact_via_call_graph(
     trace["scan_complete"] = bool(repo_scan.get("scan_complete"))
     # 调用图落盘做总量上限，避免 change_context 被超大仓库撑爆
     trace["call_graph"] = {
-        "nodes": graph_nodes[:2000],
-        "edges": graph_edges[:2000],
-        "impact_paths": impact_paths[:200],
+        "nodes": graph_nodes[:MAX_CALL_GRAPH_NODES],
+        "edges": graph_edges[:MAX_CALL_GRAPH_EDGES],
+        "impact_paths": impact_paths[:MAX_IMPACT_PATHS],
         "repository_scan": repo_scan,
-        "truncated": len(graph_nodes) > 2000 or len(graph_edges) > 2000,
+        "truncated": len(graph_nodes) > MAX_CALL_GRAPH_NODES
+                     or len(graph_edges) > MAX_CALL_GRAPH_EDGES,
     }
 
     # path 里每个 step 是 {id, symbol, file, line}；我们取非 changed 的 caller class 名
@@ -1428,7 +1576,8 @@ def build_change_context(repo_path: str | None, git_diff_range: str | None,
         return None
     try:
         result = subprocess.run(
-            ["git", "diff", "--name-only", git_diff_range],
+            # S5：`--` 分隔 revision range 与路径，避免以 '-' 开头的值被 git 当选项
+            ["git", "diff", "--name-only", git_diff_range, "--"],
             cwd=repo_path, capture_output=True, text=True, timeout=30,
         )
         if result.returncode != 0:
@@ -1649,6 +1798,30 @@ def build_diff_report(registry: dict, prev_registry_path: str | None) -> dict:
 
 # ── 主入口 ──────────────────────────────────────────────────────────
 
+# ── A6: ODG schema 校验 ───────────────────────────────────────────────
+
+def validate_odg_schema(odg: dict) -> list[str]:
+    """按 schemas/odg.schema.json 校验 ODG，返回错误描述列表（空=通过）。
+
+    jsonschema 缺失或 schema 文件不可读时降级为不校验（仅告警），不阻断主流程；
+    校验到漂移时由调用方按 rc=3 阻断，避免 schema 与实现长期两套真相。
+    """
+    try:
+        import jsonschema
+    except ImportError:
+        log.warning("  jsonschema 未安装 → 跳过 ODG schema 校验")
+        return []
+    schema_path = Path(__file__).resolve().parent.parent / "schemas" / "odg.schema.json"
+    try:
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        log.warning("  odg.schema.json 读取失败 → 跳过校验: %s", exc)
+        return []
+    validator = jsonschema.Draft7Validator(schema)
+    errors = sorted(validator.iter_errors(odg), key=lambda e: list(e.path))
+    return [f"{'/'.join(str(p) for p in e.path) or '<root>'}: {e.message}" for e in errors]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="api-impact-analyzer v5")
     ap.add_argument("--registry", required=True, help="api_registry.json 路径")
@@ -1736,6 +1909,18 @@ def main() -> int:
     diff_report = build_diff_report(registry, args.prev_registry)
 
     enriched = json.loads(json.dumps(registry))
+
+    # A6：落盘前按 schemas/odg.schema.json 校验，schema 漂移显式阻断（rc=3），
+    # 不再只靠文档声明"odg.json 通过 schema 校验"。
+    odg_errors = validate_odg_schema(odg)
+    if odg_errors:
+        for msg in odg_errors[:10]:
+            log.error("  ODG schema 漂移: %s", msg)
+        log.error("  odg.json 不符合 odg.schema.json（%d 处）→ 阻断（rc=3）；"
+                  "产物留档 odg.invalid.json 供排查", len(odg_errors))
+        with open(out_dir / "odg.invalid.json", "w", encoding="utf-8") as f:
+            json.dump(odg, f, ensure_ascii=False, indent=2)
+        return 3
 
     with open(out_dir / "odg.json", "w", encoding="utf-8") as f:
         json.dump(odg, f, ensure_ascii=False, indent=2)

@@ -174,30 +174,37 @@ class VariablesPool:
 
         pattern = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}')
         matches = pattern.findall(s)
-        if not matches:
-            return s
 
         result = s
+        changed = False
         for var_name in matches:
             resolved = self.get(var_name)
             if resolved is None:
-                # 未声明变量（如路径模板 {id} 未被 detector 识别）用非空默认值兜底，
-                # 避免把字面量 "${id}" 打到服务端导致路径不匹配。
-                resolved = "1"
+                # P0-2：未声明变量保留 ${var} 占位符原样返回，由
+                # step_executor 的依赖硬校验判 blocked / dependency_unresolved，
+                # 不得兜底为 "1" 后把错误请求发往服务端（可能误改误删他人数据）。
+                continue
             if isinstance(resolved, (dict, list)):
                 resolved = json.dumps(resolved, ensure_ascii=False)
             resolved_str = str(resolved)
             result = result.replace(f"${{{var_name}}}", resolved_str)
+            changed = True
 
-        if pattern.search(result) or ctx_pattern.search(result):
+        # 仅在确有替换且仍残留占位符时递归展开嵌套引用；
+        # 未解析占位符不触发无意义递归（避免深度上限内的空转）。
+        if changed and (pattern.search(result) or ctx_pattern.search(result)):
             result = self._resolve_string(result, _depth + 1)
 
         # P0-7: 兼容旧场景中的 {timestamp}（无 $ 前缀）
         if "{timestamp}" in result:
             result = result.replace("{timestamp}", self._BUILTIN_GENERATORS["timestamp"]())
-        # 路径模板残留的 {var}（未被 detector 识别为 path_params）用变量池兜底替换
+        # 路径模板残留的 {var}：仅在变量池确有该变量时才替换，
+        # 未识别的路径参数保留占位符（P0-2：不再兜底为 "1"）。
         for _pv in re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", result):
-            result = result.replace("{" + _pv + "}", str(self.get(_pv, "1")))
+            _pv_val = self.get(_pv)
+            if _pv_val is None:
+                continue
+            result = result.replace("{" + _pv + "}", str(_pv_val))
         return result
 
     def apply_generator(self, name: str, spec: dict) -> Any:

@@ -10,6 +10,7 @@ from typing import Any
 import requests
 
 from .jsonpath_engine import jsonpath_get
+from .redact import redact_text
 from .variable_pool import VariablesPool
 
 log = logging.getLogger("engine.auth")
@@ -28,6 +29,9 @@ class AuthHandler:
         self.roles_config = {r["name"]: r for r in (roles or []) if "name" in r}
         self._token_cache: dict[str, str] = {}
         self._login_count: dict[str, float] = {}
+        # S4：注册诊断（role/path/status/passed/reason），登录失败时用于区分
+        # "账号未注册成功" 与 "令牌提取失败"
+        self.register_diagnostics: list[dict[str, Any]] = []
 
     def resolve(self, auth_ref: str | None) -> dict[str, str]:
         if not auth_ref:
@@ -129,26 +133,36 @@ class AuthHandler:
                 timeout=10,
             )
         except requests.RequestException as exc:
-            log.warning("auto_login '%s' HTTP 失败: %s", role_name, exc)
+            log.warning("auto_login '%s' HTTP 失败: %s%s", role_name, exc, self._register_hint())
             return ""
 
         if resp.status_code >= 400:
-            log.warning("auto_login '%s' 返回 HTTP %s", role_name, resp.status_code)
+            log.warning("auto_login '%s' 返回 HTTP %s%s", role_name, resp.status_code,
+                        self._register_hint())
             return ""
 
         token = self._extract_token(resp, auth)
         if not token:
-            log.warning("auto_login '%s' 无法从响应中提取 token", role_name)
+            log.warning("auto_login '%s' 无法从响应中提取 token%s", role_name,
+                        self._register_hint())
             return ""
 
         self.cache_token(role_name, token)
         self._login_count[role_name] = time.time()
         return token
 
-    def _try_register(self, register_path: str, login_body: dict, role_name: str) -> None:
-        """用登录凭证注册测试账号（幂等：已存在时忽略）。"""
+    def _try_register(self, register_path: str, login_body: dict, role_name: str) -> dict:
+        """用登录凭证注册测试账号（幂等：已存在时忽略）。
+
+        S4：注册失败不再只留 info 日志。返回诊断记录并累积到
+        `register_diagnostics`，登录失败时可定位是"注册没成功"还是"令牌提取失败"。
+        """
+        record: dict[str, Any] = {"role": role_name, "path": register_path,
+                                  "status": None, "passed": False, "reason": ""}
         if not isinstance(login_body, dict):
-            return
+            record["reason"] = "login_body 非 dict，跳过注册"
+            self.register_diagnostics.append(record)
+            return record
         reg_body = dict(login_body)
         # 补充注册可能需要的额外字段
         if "email" not in reg_body:
@@ -159,9 +173,35 @@ class AuthHandler:
             reg_body["nickname"] = self.vars.resolve("${test_username}") or "test"
         try:
             resp = requests.post(self.base_url + register_path, json=reg_body, timeout=10)
-            log.info("register '%s' -> HTTP %s: %s", role_name, resp.status_code, resp.text[:120])
+            record["status"] = resp.status_code
+            if resp.status_code < 400:
+                record["passed"] = True
+                log.info("register '%s' -> HTTP %s", role_name, resp.status_code)
+            elif resp.status_code == 409 or "exist" in resp.text.lower() \
+                    or "已存在" in resp.text or "重复" in resp.text:
+                record["passed"] = True
+                record["reason"] = "账号已存在（幂等）"
+                log.info("register '%s' 账号已存在（HTTP %s），继续登录", role_name,
+                         resp.status_code)
+            else:
+                # S4：响应原文可能回显 token/凭证，落日志前先脱敏
+                record["reason"] = redact_text((resp.text or "")[:200])
+                log.warning("register '%s' 失败 HTTP %s: %s", role_name,
+                            resp.status_code, record["reason"])
         except requests.RequestException as exc:
-            log.warning("register '%s' HTTP 失败: %s", role_name, exc)
+            record["reason"] = str(exc)
+            log.warning("register '%s' HTTP 失败（登录将依赖已有账号或 "
+                        "API_TEST_USERNAME/API_TEST_PASSWORD 注入）: %s", role_name, exc)
+        self.register_diagnostics.append(record)
+        return record
+
+    def _register_hint(self) -> str:
+        """S4：登录失败时附带注册阶段的诊断信息（无失败注册则为空串）。"""
+        for record in reversed(self.register_diagnostics):
+            if not record.get("passed"):
+                return (f"；注册阶段失败（HTTP {record.get('status')}）："
+                        f"{record.get('reason') or '未知原因'}")
+        return ""
 
     def _extract_token(self, resp: requests.Response, auth: dict) -> str:
         extract = auth.get("token_extract") or {}

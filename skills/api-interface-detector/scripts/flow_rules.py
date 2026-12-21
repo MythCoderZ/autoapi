@@ -199,7 +199,7 @@ def singularize(name: str) -> str:
         return name[:-3] + "y"
     if name.endswith("ses") or name.endswith("xes") or name.endswith("ches") or name.endswith("shes"):
         return name[:-2]
-    if name.endswith("s") and not name.endswith("ss") and len(name) > 1:
+    if name.endswith("s") and not name.endswith(("ss", "us", "is")) and len(name) > 1:
         return name[:-1]
     return name
 

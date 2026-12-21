@@ -80,6 +80,46 @@ class TestGateDecision:
         assert "not_verified_scenarios:1" in gate["advisories"]
 
 
+class TestArtifactGateDefault:
+    """第零批：产出物门禁 error 默认阻断（--no-strict-artifacts 才降级为告警）。"""
+
+    def _write_audit(self, directory: Path, errors: int = 1, gaps: int = 0) -> None:
+        audit = {
+            "summary": {"errors": errors, "warnings": 0},
+            "rule_coverage": {
+                "apis_missing_negative_scenario": [f"api-{i}" for i in range(gaps)],
+                "apis_without_assertion": [],
+            },
+        }
+        (directory / "artifact_audit.json").write_text(json.dumps(audit), encoding="utf-8")
+
+    def test_artifact_errors_block_by_default(self, tmp_path: Path):
+        self._write_audit(tmp_path, errors=2)
+        gate = _orchestrator()._write_gate_decision(
+            tmp_path, "full", {"runner": True}, None, {}, strict_artifacts=True)
+        assert gate["decision"] == "blocked"
+        assert "artifact_audit_errors:2" in gate["blockers"]
+
+    def test_artifact_errors_advisory_when_disabled(self, tmp_path: Path):
+        self._write_audit(tmp_path, errors=2)
+        gate = _orchestrator()._write_gate_decision(
+            tmp_path, "full", {"runner": True}, None, {}, strict_artifacts=False)
+        assert gate["decision"] == "passed"
+        assert "artifact_audit_errors:2" in gate["advisories"]
+
+    def test_rule_gaps_block_only_when_strict(self, tmp_path: Path):
+        self._write_audit(tmp_path, errors=0, gaps=3)
+        strict = _orchestrator()._write_gate_decision(
+            tmp_path, "full", {"runner": True}, None, {}, strict_rule=True)
+        assert strict["decision"] == "blocked"
+        assert "rule_coverage_gaps:3" in strict["blockers"]
+
+        loose = _orchestrator()._write_gate_decision(
+            tmp_path, "full", {"runner": True}, None, {})
+        assert loose["decision"] == "passed"
+        assert "rule_coverage_gaps:3" in loose["advisories"]
+
+
 class TestEmptyScenarioDirs:
     """P0-2.3: 空场景目录的真实函数行为。"""
 

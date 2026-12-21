@@ -294,6 +294,21 @@ def _norm_table(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(name or "").lower())
 
 
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _singular_token(token: str) -> str:
+    """表名/列名单数化（替代 rstrip("s")，避免 status→statu、address 类误删）。"""
+    t = str(token or "").lower()
+    if t.endswith("ies") and len(t) > 3:
+        return t[:-3] + "y"
+    if t.endswith(("ses", "xes", "ches", "shes")):
+        return t[:-2]
+    if t.endswith("s") and not t.endswith(("ss", "us", "is")) and len(t) > 1:
+        return t[:-1]
+    return t
+
+
 def _table_meta_for(table: str, table_meta: dict) -> dict:
     for key, val in (table_meta or {}).items():
         if _norm_table(key) == _norm_table(table):
@@ -334,8 +349,8 @@ def _generate_cleanup(steps: list[dict], registry: dict,
             continue
         from flow_chain import business_entity
         forms = {_norm_table(business_entity(str(intf.get("full_path") or "")))}
-        forms |= {f.rstrip("s") for f in forms}
-        primary = next((t for t in inserts if _norm_table(t).rstrip("s") in forms), None)
+        forms |= {_singular_token(f) for f in forms}
+        primary = next((t for t in inserts if _singular_token(_norm_table(t)) in forms), None)
         if primary is None and len(inserts) == 1:
             primary = inserts[0]
         if primary and primary not in direct:  # 先出现的创建步骤优先，后置写步骤不覆盖
@@ -357,9 +372,9 @@ def _generate_cleanup(steps: list[dict], registry: dict,
                 col = str(fk.get("column") or "")
                 if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", col):
                     return col
-        stem = _norm_table(parent).rstrip("s")
+        stem = _singular_token(_norm_table(parent))
         for col in meta.get("columns") or []:
-            if _norm_table(col).rstrip("s") == stem + "id" or _norm_table(col) == stem + "id":
+            if _singular_token(_norm_table(col)) == stem + "id" or _norm_table(col) == stem + "id":
                 return str(col)
         return ""
 
@@ -382,9 +397,9 @@ def _generate_cleanup(steps: list[dict], registry: dict,
             if ref and ref != t:
                 parents[t].add(ref)
             elif not ref:
-                stem = _norm_table(fk.get("ref_table")).rstrip("s")
+                stem = _singular_token(_norm_table(fk.get("ref_table")))
                 ref = next((x for x in cleanup_tables
-                            if _norm_table(x).rstrip("s") == stem), "")
+                            if _singular_token(_norm_table(x)) == stem), "")
                 if ref and ref != t:
                     parents[t].add(ref)
         # 无显式 FK 时按 <parent>_id 列推断（仅用于清理顺序，不生成外键断言）
@@ -394,7 +409,7 @@ def _generate_cleanup(steps: list[dict], registry: dict,
                 continue
             stem = cn[:-2]
             ref = next((x for x in cleanup_tables
-                        if x != t and _norm_table(x).rstrip("s") == stem), "")
+                        if x != t and _singular_token(_norm_table(x)) == stem), "")
             if ref:
                 parents[t].add(ref)
 
@@ -417,10 +432,15 @@ def _generate_cleanup(steps: list[dict], registry: dict,
     order.reverse()  # 父→子的 DFS 逆序 = 子→父
 
     for table in order:
+        # S8：表名来自 registry（含推断/LLM 产物），插值进 DELETE 语句前必须过标识符白名单，
+        # 非法表名转 manual，避免 registry 被污染时把清理 SQL 变成注入入口。
+        if not _IDENT_RE.match(str(table)):
+            manual.append(table)
+            continue
         if table in secondary and secondary[table] in direct:
             parent = secondary[table]
             col = _fk_col(table, parent)
-            if not col:
+            if not col or not _IDENT_RE.match(col):
                 manual.append(table)
                 continue
             sqls.append(f"DELETE FROM {table} WHERE {col} = {ctx[parent]}")
@@ -428,7 +448,7 @@ def _generate_cleanup(steps: list[dict], registry: dict,
         elif table in direct:
             meta = _table_meta_for(table, table_meta)
             pk = str((meta.get("pk") or ["id"])[0] or "id")
-            if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", pk):
+            if not _IDENT_RE.match(pk):
                 manual.append(table)
                 continue
             sqls.append(f"DELETE FROM {table} WHERE {pk} = {ctx[table]}")

@@ -150,7 +150,8 @@ class SaintAgent:
         try:
             obj = json.loads(text)
             return obj if isinstance(obj, dict) else None
-        except Exception:
+        except Exception as exc:
+            log.debug("LLM 返回内容不是合法 JSON，跳过该响应: %s", exc)
             return None
 
 
@@ -183,8 +184,8 @@ def main() -> int:
         for f in files:
             try:
                 objs.append((f, _read_any(f)))
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("场景文件读取失败，跳过: %s (%s)", f, exc)
         return objs
 
     def _read_any(f):
