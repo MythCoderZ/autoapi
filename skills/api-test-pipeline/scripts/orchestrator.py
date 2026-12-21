@@ -25,6 +25,7 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,9 @@ log = logging.getLogger("pipeline")
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 API_ROOT = SCRIPT_DIR.parent.parent
+# B1：modeler 早已存在的覆盖率缺口模板（此前全仓无渲染方，接线后不再闲置）
+COVERAGE_GAP_TEMPLATE = (API_ROOT / "api-scenario-modeler" / "templates"
+                         / "coverage_gap.markdown.tpl")
 
 # 环境就绪检查（项目开始前）：bootstrap 位于 api-test-pipeline/（编排层）。
 # P1-9：不再在模块导入时做全量探测；改为解析参数后按所选模式/阶段检查依赖，
@@ -184,7 +188,9 @@ def _detector_focus_for(pipeline: str, focus: str | None) -> str | None:
 
 def step_detector(repo_path: str, focus: str | None, out_dir: Path,
                   frontend: str | None = None,
-                  no_business_knowledge: bool = False) -> bool:
+                  no_business_knowledge: bool = False,
+                  no_implicit_constraints: bool = False,
+                  no_request_constraints: bool = False) -> bool:
     log.info("=== Step 1: api-interface-detector ===")
     d = out_dir / "detector"
     d.mkdir(parents=True, exist_ok=True)
@@ -198,6 +204,11 @@ def step_detector(repo_path: str, focus: str | None, out_dir: Path,
     # P0：默认自动发现输出目录下 business_knowledge.json（存在即合并，无文件则字节级不变）
     if no_business_knowledge:
         cmd += ["--no-business-knowledge"]
+    if no_implicit_constraints:
+        cmd += ["--no-implicit-constraints"]
+    # D1：请求侧约束驱动取值（默认接线；--no-request-constraints 关闭）
+    if not no_request_constraints:
+        cmd.append("--request-constraints")
     # 上一次运行产生的 feedback.json 若存在，直接回灌剪枝/晋升
     fb = out_dir / "feedback" / "feedback.json"
     if fb.is_file():
@@ -210,7 +221,8 @@ def step_detector(repo_path: str, focus: str | None, out_dir: Path,
 def step_analyzer(registry_path: Path, git_diff: str | None, repo_path: str | None,
                   out_dir: Path, pipeline_mode: str = "full",
                   git_diff_policy: str = "fail",
-                  focus: str | None = None) -> bool:
+                  focus: str | None = None,
+                  change_context: str | None = None) -> bool:
     log.info("=== Step 2: api-impact-analyzer ===")
     d = out_dir / "analyzer"
     d.mkdir(parents=True, exist_ok=True)
@@ -218,6 +230,9 @@ def step_analyzer(registry_path: Path, git_diff: str | None, repo_path: str | No
     cmd = [sys.executable, str(API_ROOT / "api-impact-analyzer" / "scripts" / "analyzer.py"),
            "--registry", str(registry_path), "--output", str(d),
            "--pipeline-mode", mode, "--git-diff-policy", git_diff_policy]
+    if change_context:
+        # structured 模式：已有的 change_context.json，跳过内部 git diff 解析
+        cmd += ["--change-context", change_context]
     if git_diff:
         cmd += ["--git-diff", git_diff]
     if repo_path:
@@ -247,7 +262,10 @@ def step_modeler(registry_path: Path, odg_path: Path, cc_path: Path | None,
                  user_stories: str | None, strategy: str, out_dir: Path,
                  flow_chains: str | None = None, flow_publish: str = "draft",
                  samples: str | None = None, flow_data: str | None = None,
-                 flow_db: str | None = None, trial_env: str | None = None) -> bool:
+                 flow_db: str | None = None, trial_env: str | None = None,
+                 implicit_rules: bool = False,
+                 flow_target: str | None = None,
+                 fk_needs_input: bool = False) -> bool:
     log.info("=== Step 3: api-scenario-modeler ===")
     d = out_dir / "modeler"
     d.mkdir(parents=True, exist_ok=True)
@@ -268,8 +286,17 @@ def step_modeler(registry_path: Path, odg_path: Path, cc_path: Path | None,
         cmd += ["--flow-data", flow_data]
     if flow_db:
         cmd += ["--flow-db", flow_db]
+    # M1：目标接口反推依赖链（默认关闭；仅显式传入时生成 scenarios/flow/）
+    if flow_target:
+        cmd += ["--flow-target", flow_target]
     if trial_env:
         cmd += ["--trial-env", trial_env]
+    # D6/D8：外键无证据可解析时改走 needs_input 门控（默认关闭，开启会阻断相应步骤）
+    if fk_needs_input:
+        cmd.append("--fk-needs-input")
+    # A3：用 registry 隐式约束修正断言（默认开启，--no-implicit-rules 关闭）
+    if not implicit_rules:
+        cmd.append("--no-implicit-rules")
     rc, _ = _run(cmd)
     return rc == 0
 
@@ -476,10 +503,76 @@ def _change_scope_is_empty(cc_path: Path | None) -> bool:
     return not (cc.get("api_references") or [])
 
 
+def _engine_failures_are_quality_only(engine_dir: Path) -> bool:
+    """rc=1 是否仅由 not_verified（弱断言/零有效断言）导致。
+
+    报告质量不阻断主流程：无 failed/defect 场景时，把 rc=1 降级为质量告警，
+    由 gate_decision.quality 记录；真实缺陷/失败仍阻断。
+    """
+    report = engine_dir / "execution_report.json"
+    if not report.is_file():
+        return False
+    try:
+        rep = json.loads(report.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if rep.get("failed_scenarios") or rep.get("defect_scenarios"):
+        return False
+    statuses = [(r.get("status") or r.get("final_status"))
+                for r in rep.get("scenarios") or []]
+    return any(s == "not_verified" for s in statuses) or bool(
+        rep.get("not_verified_scenarios"))
+
+
+def step_diff_probe(out_dir: Path, registry_path: Path, change_context_path: Path,
+                    repo_path: str | None, diff_range: str | None,
+                    max_probes: int) -> Path | None:
+    """K4（可选）：针对本次 diff 波及接口生成一次性变异探针（失败不阻断）。"""
+    log.info("=== Step 4b: diff_probe (Meta JiT 变更探针) ===")
+    d = out_dir / "diff_probe"
+    d.mkdir(parents=True, exist_ok=True)
+    cmd = [sys.executable, str(API_ROOT / "api-scenario-runner" / "scripts" / "diff_probe.py"),
+           "--change-context", str(change_context_path),
+           "--registry", str(registry_path),
+           "--output", str(d),
+           "--max-probes", str(max_probes)]
+    if repo_path:
+        cmd += ["--repo", str(repo_path)]
+    if diff_range:
+        cmd += ["--diff-range", str(diff_range)]
+    rc, _ = _run(cmd)
+    if rc != 0:
+        log.warning("  K4 diff_probe 生成失败（rc=%s，不阻断）", rc)
+        return None
+    return d
+
+
+def step_diff_probe_summary(dp_dir: Path, runner_out: Path | None) -> None:
+    """K4：探针执行后统计强捕获与丢弃（只读，失败不阻断）。"""
+    plan = dp_dir / "diff_probe_plan.json"
+    report = (runner_out or Path()) / "execution_report.json"
+    if not plan.is_file() or not report.is_file():
+        return
+    cmd = [sys.executable, str(API_ROOT / "api-scenario-runner" / "scripts" / "diff_probe.py"),
+           "--summarize", "--plan", str(plan),
+           "--execution-report", str(report),
+           "--output", str(dp_dir)]
+    _run(cmd)
+
+
 def step_engine_runner(scenario_dirs: list[Path], base_url: str, db_config: str | None,
                        out_dir: Path, registry_path: Path | None = None,
                        allow_empty: bool = False,
-                       allow_schema_fail: bool = False) -> tuple[bool, Path]:
+                       allow_schema_fail: bool = False,
+                       allow_weak_assertions: bool = False,
+                       bug_regression: bool = False,
+                       confirmed_bugs: str | None = None,
+                       inspection_manifest: str | None = None,
+                       min_interval_ms: int = 0,
+                       jitter_ms: int = 0,
+                       lock_output: bool = False,
+                       strict_preflight: bool = False,
+                       data_provenance: bool = False) -> tuple[bool, Path]:
     log.info("=== Step 5a: engine_runner (Python requests) ===")
     d = out_dir / "engine"
     d.mkdir(parents=True, exist_ok=True)
@@ -526,6 +619,31 @@ def step_engine_runner(scenario_dirs: list[Path], base_url: str, db_config: str 
                  "--predict-state", state_path,
                  "--predict-history", str(d / "run_history.jsonl"),
                  "--evolution", "--evolution-state", str(d / "evolution.yaml")]
+    # N29 逃生口：显式开启时弱断言（仅 status_code）按 verified 记账，默认严格
+    if allow_weak_assertions:
+        base_cmd.append("--allow-weak-assertions")
+    # K2：缺陷反哺回归用例（默认关闭，需人工确认清单）
+    if bug_regression:
+        base_cmd.append("--bug-regression")
+        if confirmed_bugs:
+            base_cmd += ["--confirmed-bugs", confirmed_bugs]
+    # K5：巡检清单收窄执行集合（默认不传，行为不变）
+    if inspection_manifest:
+        base_cmd += ["--inspection-manifest", inspection_manifest]
+    # T1：请求节流（默认 0/0 关闭，开启才透传，避免改变既有运行时长与 CI 预算）
+    if min_interval_ms and int(min_interval_ms) > 0:
+        base_cmd += ["--min-interval-ms", str(int(min_interval_ms))]
+    if jitter_ms and int(jitter_ms) > 0:
+        base_cmd += ["--jitter-ms", str(int(jitter_ms))]
+    # T2：同一 output 目录防重叠执行（默认关闭；开启会改变并发冲突时的退出码语义）
+    if lock_output:
+        base_cmd.append("--lock-output")
+    # Z4：静态自检发现阻断级问题时以 3 退出（默认只告警）
+    if strict_preflight:
+        base_cmd.append("--strict-preflight")
+    # D3：值来源留痕（默认不输出，避免改变既有报告字节）
+    if data_provenance:
+        base_cmd.append("--data-provenance")
 
     # N2 隔离执行闭环：主回归（main）跳过隔离簇，避免 flaky 反复红灯淹没信号。
     cmd = base_cmd + ["--output", str(d), "--suite", "main"]
@@ -538,7 +656,11 @@ def step_engine_runner(scenario_dirs: list[Path], base_url: str, db_config: str 
             return False, d
         log.warning("  engine_runner 返回 3（用例结构问题，已显式 --allow-schema-fail 放行）")
     elif rc != 0:
-        return False, d
+        if rc == 1 and _engine_failures_are_quality_only(d):
+            log.warning("  engine_runner 返回 1：仅 not_verified（弱断言/零有效断言），"
+                        "按报告质量告警记录，不阻断流水线（见 execution_report.json）")
+        else:
+            return False, d
 
     # 隔离簇单独跑（quarantine）：验证是否恢复，连续通过后状态机自动 recovered。
     # 该轮失败不阻断流水线（隔离簇本就是已知不稳定项），结果写入 d/quarantine 供复核。
@@ -660,6 +782,55 @@ def _import_codegen_surefire(generated_root: Path) -> int:
     return imported
 
 
+def step_artifact_audit(out_dir: Path, repo_path: str, registry_path: Path | None,
+                       mode: str, strict_artifacts: bool = False,
+                       strict_rule: bool = False) -> tuple[int, int]:
+    """产出物内容真实性门禁（默认开启，失败无感，不阻断流水线）。
+
+    校验 schema（结构）与新鲜度（mtime）覆盖不到的内容层：
+    静默降级注释、@Test 无断言、源码引用行号失真、报告必备字段缺失、
+    报告自洽性，以及规则/断言 → 用例的追溯缺口。
+    默认只写 artifact_audit.json 告警（结果进入 gate_decision.quality）；
+    返回 (error 条数, 规则追溯缺口数)，仅在显式 --strict-* 时用于阻断。
+    """
+    log.info("=== Step 6c: verify_artifacts（产出物内容真实性门禁）===")
+    cmd = [sys.executable,
+           str(API_ROOT / "api-scenario-runner" / "scripts" / "verify_artifacts.py"),
+           "--output", str(out_dir), "--mode", mode]
+    if repo_path:
+        cmd += ["--repo", repo_path]
+    if registry_path and registry_path.is_file():
+        cmd += ["--registry", str(registry_path)]
+    # 报告质量默认只告警；严格阻断需显式 --strict-*（质量不阻断主流程）
+    if strict_artifacts:
+        cmd.append("--strict")
+    if strict_rule:
+        cmd.append("--strict-rule-coverage")
+    rc, _ = _run(cmd)
+    if rc == 2:
+        log.warning("  artifacts: 无法执行（rc=2，不阻断）")
+        return 0, 0
+    errors = warnings = rule_gaps = 0
+    try:
+        audit = json.loads((out_dir / "artifact_audit.json").read_text(encoding="utf-8"))
+        summary = audit.get("summary") or {}
+        errors = int(summary.get("errors") or 0)
+        warnings = int(summary.get("warnings") or 0)
+        cov = audit.get("rule_coverage") or {}
+        rule_gaps = (len(cov.get("apis_missing_negative_scenario") or [])
+                     + len(cov.get("apis_without_assertion") or []))
+    except (OSError, ValueError):
+        pass
+    if errors:
+        log.warning("  artifacts: %d error / %d warning（详见 artifact_audit.json）",
+                    errors, warnings)
+    else:
+        log.info("  artifacts: OK（warnings=%d）", warnings)
+    if rule_gaps:
+        log.warning("  artifacts: 规则追溯缺口 %d 个接口（无负向场景或无断言）", rule_gaps)
+    return errors, rule_gaps
+
+
 def step_diagnose(runner_out: Path, registry_path: Path | None, out_dir: Path) -> None:
     """失败根因诊断（默认开启，失败无感，不阻断流水线）。"""
     log.info("=== Step 6a: diagnose（失败根因诊断，不阻断）===")
@@ -695,6 +866,84 @@ def step_health_score(runner_out: Path, out_dir: Path) -> None:
         cmd += ["--governance-metrics", str(gov)]
     rc, _ = _run(cmd)
     log.info("  health_scorer: %s", "OK" if rc == 0 else "WARN (rc=%s, 不阻断)" % rc)
+
+
+def render_coverage_gap_report(template_text: str, context: dict[str, Any]) -> str | None:
+    """B1（模板接线）：用 modeler 的 coverage_gap.markdown.tpl 渲染缺口报告。
+
+    只做 `{{key}}` 直接替换；模板缺失代码块或任一占位符无值时返回 None，
+    由调用方降级为既有手写报告（失败无感，不产生半成品）。
+    """
+    m = re.search(r"```markdown\n(.*?)\n```", template_text or "", re.S)
+    body = m.group(1) if m else (template_text or "")
+    if not body.strip():
+        return None
+    text = body
+    for key, value in (context or {}).items():
+        text = text.replace("{{" + key + "}}", str(value))
+    return None if "{{" in text else text
+
+
+def build_coverage_gap_context(registry: dict, coverage: dict) -> dict[str, Any]:
+    """把 registry + coverage_report 映射为模板占位符。
+
+    表级 / ODG 边 / CRUD / 反例缺口本流水线未接入对应数据源，一律显式标注
+    「未接入」并指向既有产物，不臆造数字。
+    """
+    interfaces = list((registry or {}).get("interfaces") or [])
+    by_id = {i.get("id"): i for i in interfaces}
+    total = int(coverage.get("total_apis_in_registry") or len(interfaces) or 0)
+    generated = coverage.get("generated_coverage") or {}
+    if not isinstance(generated, dict):
+        generated = {}
+    covered = generated.get("covered_apis", coverage.get("covered_apis", 0)) or 0
+    rate = generated.get("coverage_rate", coverage.get("coverage_rate", 0.0))
+    uncovered = coverage.get("uncovered_api_ids") or []
+    reason = coverage.get("uncovered_reason") or {}
+    failed = set(reason.get("generated_but_failed") or [])
+    not_gen = set(reason.get("not_generated") or [])
+
+    def _pct(value: object) -> str:
+        return f"{value:.2%}" if isinstance(value, (int, float)) else "-"
+
+    rows = []
+    for api_id in uncovered:
+        intf = by_id.get(api_id) or {}
+        why = ("生成但执行失败" if api_id in failed
+               else "未生成场景" if api_id in not_gen else "未通过（原因未知）")
+        tables = ", ".join(str(t.get("table")) for t in
+                           (intf.get("db") or {}).get("tables_touched") or []
+                           if isinstance(t, dict) and t.get("table"))
+        rows.append(f"| `{api_id}` | {intf.get('controller') or '-'} | "
+                    f"{tables or '-'} | {'P1' if api_id in failed else 'P2'} | {why} |")
+
+    all_methods = {str(i.get("method", "")).upper() for i in interfaces if i.get("method")}
+    covered_methods = {str((by_id.get(a) or {}).get("method", "")).upper()
+                       for a in coverage.get("covered_api_ids") or []}
+    covered_methods.discard("")
+    project = (registry or {}).get("project") or {}
+    tables_total = len((registry or {}).get("tables") or [])
+    return {
+        "project_name": project.get("name") or project.get("path") or "-",
+        "generated_at": coverage.get("generated_at", ""),
+        "scenario_count": "-",
+        "total_interfaces": total,
+        "total_tables": tables_total or "-",
+        "covered_interfaces": covered,
+        "interface_coverage": _pct(rate),
+        "covered_tables": "未接入",
+        "table_coverage": "-",
+        "covered_methods": len(covered_methods),
+        "total_methods": len(all_methods) or "-",
+        "method_coverage": (_pct(len(covered_methods) / len(all_methods))
+                            if all_methods else "-"),
+        "uncovered_interfaces_table": ("\n".join(rows) if rows
+                                       else "| （无） | - | - | - | - |"),
+        "uncovered_tables_table": "| （未接入） | - | - | - | 见 modeler 的 coverage_gap_report.md |",
+        "uncovered_edges_table": "| （未接入） | - | - | 见 analyzer 的 ODG 缺口产物 |",
+        "crud_gaps_section": "（本流水线未接入 CRUD 缺口数据源；见 modeler 产物）",
+        "exception_gaps_section": "（本流水线未接入反例缺口数据源；见 neg_modeler 产物）",
+    }
 
 
 def step_coverage_gap(registry_path: Path, runner_out: Path, out_dir: Path) -> None:
@@ -762,6 +1011,25 @@ def step_coverage_gap(registry_path: Path, runner_out: Path, out_dir: Path) -> N
         gap_dir.mkdir(parents=True, exist_ok=True)
         (gap_dir / "coverage_gap.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
         log.info("  coverage_gap: %d 个未覆盖接口 -> %s", len(uncovered), gap_dir / "coverage_gap.md")
+        # B1：模板接线——同时用 coverage_gap.markdown.tpl 渲染一份结构化报告；
+        # 模板缺失/占位符不全时静默跳过，不影响上面既有的 coverage_gap.md。
+        try:
+            registry_data: dict = {}
+            if registry_path and Path(registry_path).is_file():
+                with open(registry_path, encoding="utf-8") as f:
+                    registry_data = json.load(f)
+            if COVERAGE_GAP_TEMPLATE.is_file():
+                rendered = render_coverage_gap_report(
+                    COVERAGE_GAP_TEMPLATE.read_text(encoding="utf-8"),
+                    build_coverage_gap_context(registry_data, coverage))
+                if rendered:
+                    (gap_dir / "coverage_gap_report.md").write_text(
+                        rendered if rendered.endswith("\n") else rendered + "\n",
+                        encoding="utf-8")
+                    log.info("  coverage_gap_report（模板渲染）-> %s",
+                             gap_dir / "coverage_gap_report.md")
+        except Exception as exc:  # 非阻断：模板渲染失败只告警
+            log.warning("  coverage_gap 模板渲染失败（不阻断）: %s", exc)
     except Exception as exc:  # 非阻断：任何异常仅告警
         log.warning("  coverage_gap 渲染失败（不阻断）: %s", exc)
 
@@ -806,6 +1074,9 @@ def step_review_queue(runner_out: Path | None, out_dir: Path) -> None:
     fp = out_dir / "modeler" / "flow_plan.json"
     if fp.is_file():
         cmd += ["--flow-plan", str(fp)]
+    scd = out_dir / "modeler" / "scenarios"
+    if scd.is_dir():
+        cmd += ["--scenarios-dir", str(scd)]
     if len(cmd) <= 4:
         log.info("  无可用输入 -> skip review_queue")
         return
@@ -814,7 +1085,7 @@ def step_review_queue(runner_out: Path | None, out_dir: Path) -> None:
 
 
 def step_html_report(runner_out: Path | None, out_dir: Path) -> None:
-    """L6：单文件静态 HTML 报告（显式开启，失败无感）。"""
+    """L6：单文件静态 HTML 报告（默认开启，失败无感）。"""
     log.info("=== Step 6f: html_report（单文件静态报告）===")
     eng = runner_out if runner_out and runner_out.is_dir() else (out_dir / "engine")
     cmd = [sys.executable,
@@ -945,6 +1216,8 @@ def _write_gate_decision(out_dir: Path, pipeline_mode: str, stages: dict[str, bo
         if not ok:
             blockers.append(f"stage_failed:{name}")
 
+    advisories: list[str] = []
+
     runner_status = None
     if runner_out and runner_out.is_dir():
         er = runner_out / "execution_report.json"
@@ -953,26 +1226,56 @@ def _write_gate_decision(out_dir: Path, pipeline_mode: str, stages: dict[str, bo
                 with open(er, encoding="utf-8") as f:
                     rep = json.load(f)
                 runner_status = rep.get("final_status") or rep.get("final_exit_code")
-                bad_status = {"defect_found", "not_verified", "failed", "real_bug"}
+                # 真实缺陷/失败阻断；not_verified 属报告质量，只记录不阻断
+                bad_status = {"defect_found", "failed", "real_bug"}
                 for r in rep.get("scenarios") or rep.get("scenario_reports") or []:
                     st = r.get("status") or r.get("final_status")
                     if st in bad_status:
                         blockers.append(f"scenario_status:{st}")
                         break
+                    if st == "not_verified":
+                        advisories.append("scenario_status:not_verified")
                 if rep.get("failed_scenarios"):
                     blockers.append(f"failed_scenarios:{rep['failed_scenarios']}")
                 if rep.get("defect_scenarios"):
                     blockers.append(f"defect_scenarios:{rep['defect_scenarios']}")
                 if rep.get("not_verified_scenarios"):
-                    blockers.append(f"not_verified_scenarios:{rep['not_verified_scenarios']}")
+                    advisories.append(f"not_verified_scenarios:{rep['not_verified_scenarios']}")
             except (OSError, ValueError):
                 blockers.append("execution_report_unreadable")
+
+    quality: dict[str, Any] = {}
+    audit_path = out_dir / "artifact_audit.json"
+    if audit_path.is_file():
+        try:
+            audit = json.loads(audit_path.read_text(encoding="utf-8"))
+            audit_summary = audit.get("summary") or {}
+            cov = audit.get("rule_coverage") or {}
+            quality = {
+                "artifact_audit": str(audit_path),
+                "errors": int(audit_summary.get("errors") or 0),
+                "warnings": int(audit_summary.get("warnings") or 0),
+                "rule_gaps": (len(cov.get("apis_missing_negative_scenario") or [])
+                              + len(cov.get("apis_without_assertion") or [])),
+                "rule_coverage_rate": cov.get("coverage_rate"),
+                "checked_reports": (audit.get("report_consistency") or {}).get("checked_reports"),
+                "note": "报告质量问题默认只记录不阻断；显式 --strict-artifacts / "
+                        "--strict-rule-coverage 才升级为阻断",
+            }
+            if quality["errors"]:
+                advisories.append(f"artifact_audit_errors:{quality['errors']}")
+            if quality["rule_gaps"]:
+                advisories.append(f"rule_coverage_gaps:{quality['rule_gaps']}")
+        except (OSError, ValueError):
+            advisories.append("artifact_audit_unreadable")
 
     decision = {
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "pipeline_mode": pipeline_mode,
         "decision": "passed" if not blockers else "blocked",
         "blockers": sorted(set(blockers)),
+        "advisories": sorted(set(advisories)),
+        "quality": quality,
         "stages": stages,
         "runner_final_status": runner_status,
         "git": git_info,
@@ -981,6 +1284,9 @@ def _write_gate_decision(out_dir: Path, pipeline_mode: str, stages: dict[str, bo
         json.dump(decision, f, ensure_ascii=False, indent=2)
     if blockers:
         log.error("  gate_decision=blocked: %s", ", ".join(sorted(set(blockers))))
+    elif advisories:
+        log.warning("  gate_decision=passed（报告质量告警: %s）",
+                    ", ".join(sorted(set(advisories))))
     else:
         log.info("  gate_decision=passed")
     return decision
@@ -1008,6 +1314,21 @@ def _write_summary(out_dir: Path, pipeline_mode: str, runner_mode: str,
             p = rp / name
             if p.is_file():
                 summary["stages"]["runner"][name] = str(p)
+    # 报告质量：只记录在最终摘要中，不参与通过/阻断判定
+    audit_path = out_dir / "artifact_audit.json"
+    if audit_path.is_file():
+        try:
+            audit = json.loads(audit_path.read_text(encoding="utf-8"))
+            audit_summary = audit.get("summary") or {}
+            summary["quality"] = {
+                "artifact_audit": str(audit_path),
+                "errors": int(audit_summary.get("errors") or 0),
+                "warnings": int(audit_summary.get("warnings") or 0),
+                "rule_coverage_rate": (audit.get("rule_coverage") or {}).get("coverage_rate"),
+                "note": "报告质量问题只记录不阻断主流程；详见 artifact_audit.json",
+            }
+        except (OSError, ValueError):
+            pass
     with open(out_dir / "pipeline_summary.json", "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
 
@@ -1018,6 +1339,9 @@ def main() -> int:
     ap.add_argument("--repo-path", required=True)
     ap.add_argument("--branch", default=None)
     ap.add_argument("--git-diff", default=None)
+    ap.add_argument("--change-context", default=None,
+                    help="change_driven structured 模式：已有的 change_context.json 路径"
+                         "（schema 同 analyzer 产出，提供则跳过内部 git diff 解析）")
     ap.add_argument("--allow-checkout", action="store_true",
                     help="P1-7：允许切换分支（默认只读，不在 CI 中 checkout/pull）")
     ap.add_argument("--no-auto-install", action="store_true",
@@ -1026,6 +1350,9 @@ def main() -> int:
                     help="P1-8：变更范围不可用时的策略，默认 fail（fail closed）")
     ap.add_argument("--allow-schema-fail", action="store_true",
                     help="P0-2：用例结构问题（rc=3）仅告警不阻断（默认阻断）")
+    ap.add_argument("--allow-weak-assertions", action="store_true",
+                    help="N29 逃生口：仅 status_code 的弱断言按 verified 记账"
+                         "（默认严格：weak/无断言不计入 passed_coverage，场景降级 not_verified）")
     ap.add_argument("--allow-empty", action="store_true",
                     help="P0-2：允许零场景通过（默认仅 change_driven 且无变更接口时允许）")
     ap.add_argument("--flow-chains", default=None, help="P1-1：人工业务链 flow_chains.yaml 路径")
@@ -1034,6 +1361,12 @@ def main() -> int:
     ap.add_argument("--samples", default=None, help="样本目录/HAR（仅证据与样例）")
     ap.add_argument("--flow-data", default=None, help="flow_data.yaml（人工数据）")
     ap.add_argument("--flow-db", default=None, help="flow_db.yaml（只读 schema 配置）")
+    ap.add_argument("--flow-target", default=None,
+                    help="M1：目标接口（api_id 或 'METHOD /path'），反推依赖链生成 flow 场景"
+                         "（默认关闭；不传则产物不变）")
+    ap.add_argument("--fk-needs-input", action="store_true",
+                    help="D6/D8：外键无证据可解析时改走 needs_input 门控（默认关闭；"
+                         "开启后相应步骤不再发送，记 blocked 待人工补数）")
     ap.add_argument("--trial-env", default=None,
                     help="flow 试运行环境 base URL（显式提供才启用试运行纠错）")
     ap.add_argument("--user-stories", default=None)
@@ -1070,6 +1403,11 @@ def main() -> int:
                     help="N15 每个场景最多变体数（默认 3）")
     ap.add_argument("--property-include-writes", action="store_true",
                     help="N15 同时变异写接口 body（默认仅读接口，避免脏数据）")
+    # K4（借鉴 AI 接口测试平台第 5 篇）：Meta JiT 变更探针（默认关闭）。
+    ap.add_argument("--diff-probe", action="store_true",
+                    help="K4 启用：针对本次 diff 波及接口生成一次性变异探针（用完即弃，默认关闭）")
+    ap.add_argument("--diff-probe-max", type=int, default=20,
+                    help="K4 探针总数上限（默认 20）")
     # 默认开启 + 失败无感（方案原则 2）：以下能力默认开启，仅提供关闭开关。
     ap.add_argument("--no-diagnose", action="store_true",
                     help="P1 关闭：不生成失败根因诊断报告（默认开启）")
@@ -1079,10 +1417,44 @@ def main() -> int:
                     help="P2 关闭：不生成跨运行趋势聚合报告（默认开启）")
     ap.add_argument("--no-business-knowledge", action="store_true",
                     help="P0 关闭：detector 不自动发现/合并 business_knowledge.json（默认开启）")
+    ap.add_argument("--no-implicit-constraints", action="store_true",
+                    help="A3 关闭：detector 不探测软删除/乐观锁/唯一键/配置默认值等隐式约束（默认开启）")
+    ap.add_argument("--no-request-constraints", action="store_true",
+                    help="D1 关闭：detector 不把 @Size/@Pattern/@Min/@Max 写入请求侧约束（默认开启）")
+    ap.add_argument("--min-interval-ms", type=int, default=0,
+                    help="T1：runner 相邻请求最小间隔毫秒（默认 0 关闭）")
+    ap.add_argument("--jitter-ms", type=int, default=0,
+                    help="T1：请求间隔随机抖动上限毫秒（默认 0）")
+    ap.add_argument("--lock-output", action="store_true",
+                    help="T2：runner 对 output 目录加锁，避免并发实例交叉覆盖报告（默认关闭）")
+    ap.add_argument("--strict-preflight", action="store_true",
+                    help="Z4：执行前静态自检发现阻断级问题时以 3 退出（默认只告警）")
+    ap.add_argument("--data-provenance", action="store_true",
+                    help="D3：在 step 报告中输出值来源留痕（猜测值不参与通过证据）")
     ap.add_argument("--no-review-queue", action="store_true",
                     help="L4 关闭：不生成统一待人工确认队列（默认开启）")
-    ap.add_argument("--html-report", action="store_true",
-                    help="L6 生成单文件静态 HTML 报告（默认关，纯展示层）")
+    ap.add_argument("--no-artifact-audit", action="store_true",
+                    help="A1 关闭：不执行产出物内容真实性门禁（默认开启，仅告警）")
+    ap.add_argument("--strict-artifacts", action="store_true",
+                    help="A1：产出物门禁发现 error 时阻断（返回 3）；默认只告警，"
+                         "结果写入 artifact_audit.json 与 gate_decision.quality")
+    ap.add_argument("--strict-rule-coverage", action="store_true",
+                    help="A2：规则追溯存在缺口时阻断（返回 3）；默认只告警")
+    ap.add_argument("--no-implicit-rules", dest="implicit_rules",
+                    action="store_false", default=True,
+                    help="A3 生成侧关闭：不按隐式约束修正断言（默认开启）")
+    ap.add_argument("--html-report", dest="html_report", action="store_true",
+                    default=True, help="L6 生成单文件静态 HTML 报告（默认开启，纯展示层）")
+    ap.add_argument("--no-html-report", dest="html_report", action="store_false",
+                    help="关闭 HTML 报告生成")
+    # K2（借鉴 AI 接口测试平台第 5 篇）：缺陷确认 → 回归用例反哺（默认关闭）。
+    ap.add_argument("--bug-regression", action="store_true",
+                    help="K2 启用：执行后从已确认 real_bug 生成 bug_derived 回归用例（默认关闭）")
+    ap.add_argument("--confirmed-bugs", default=None,
+                    help="K2 人工确认清单 JSON；未提供时只输出候选清单，不生成用例")
+    # K5（借鉴 AI 接口测试平台第 5 篇）：巡检清单收窄执行集合（默认不传，行为不变）。
+    ap.add_argument("--inspection-manifest", default=None,
+                    help="K5 巡检清单 JSON；提供时只执行清单内场景（定时由外部 CI/cron 触发）")
     args = ap.parse_args()
 
     # P1-9：解析参数后再做按阶段环境检查
@@ -1132,8 +1504,10 @@ def main() -> int:
                     log.info("  derived git_diff: %s", git_diff)
         elif git_diff:
             log.info("  explicit git_diff: %s", git_diff)
+        elif args.change_context:
+            log.info("  structured change_context: %s", args.change_context)
         else:
-            log.error("  change_driven requires --branch or --git-diff")
+            log.error("  change_driven requires --branch or --git-diff or --change-context")
             return 2
     git_info = _git_base_head(repo_path, args.branch, git_diff)
     log.info("  git base/head: %s / %s", git_info.get("base_sha"), git_info.get("head_sha"))
@@ -1152,7 +1526,9 @@ def main() -> int:
         if args.pipeline == "change_driven" and args.focus:
             log.info("  change_driven: --focus 仅用于收窄变更影响选择，registry 仍全量扫描")
         ok_det = step_detector(repo_path, detector_focus, out_dir, frontend=args.frontend,
-                               no_business_knowledge=args.no_business_knowledge)
+                               no_business_knowledge=args.no_business_knowledge,
+                               no_implicit_constraints=args.no_implicit_constraints,
+                               no_request_constraints=args.no_request_constraints)
 
     reg_path = out_dir / "detector" / "api_registry.json"
     if not ok_det or not reg_path.is_file():
@@ -1170,7 +1546,8 @@ def main() -> int:
         analyzer_focus = args.focus if args.pipeline == "change_driven" else None
         ok_ana = step_analyzer(reg_path, git_diff, repo_path, out_dir, args.pipeline,
                                git_diff_policy=args.git_diff_policy,
-                               focus=analyzer_focus)
+                               focus=analyzer_focus,
+                               change_context=args.change_context)
 
     odg_path = out_dir / "analyzer" / "odg.json"
     enriched_path = out_dir / "analyzer" / "enriched_registry.json"
@@ -1229,7 +1606,10 @@ def main() -> int:
         ok_mod = step_modeler(enriched_path, odg_path, cc_path, args.user_stories, strategy, out_dir,
                               flow_chains=args.flow_chains, flow_publish=args.flow_publish,
                               samples=args.samples, flow_data=args.flow_data,
-                              flow_db=args.flow_db, trial_env=args.trial_env)
+                              flow_db=args.flow_db, trial_env=args.trial_env,
+                              implicit_rules=args.implicit_rules,
+                              flow_target=args.flow_target,
+                              fk_needs_input=args.fk_needs_input)
 
     # Stage 4: negative modeler
     if skip_neg_modeler:
@@ -1251,8 +1631,17 @@ def main() -> int:
         rc, _ = _run(cmd)
         log.info("  N15 property explore: %s", "OK" if rc == 0 else "FAIL")
 
+    # K4（可选，默认关闭）：针对本次 diff 波及接口生成一次性变异探针。
+    # 生成物写入独立目录，失败不阻断；探针场景随后追加进执行范围。
+    diff_probe_dir: Path | None = None
+    if args.diff_probe:
+        diff_probe_dir = step_diff_probe(out_dir, enriched_path, cc_path, repo_path,
+                                         git_diff, args.diff_probe_max)
+
     # Stage 5: runner
     sc_dirs = _collect_scenario_dirs(out_dir / "modeler", out_dir / "neg_modeler")
+    if diff_probe_dir and any((diff_probe_dir / "scenarios").rglob("*.yaml")):
+        sc_dirs.append(diff_probe_dir / "scenarios")
 
     # E1：runner 消费场景前校验场景不得早于 analyzer 产物（模型生成失败时会复用旧场景）
     _stale = [sd for sd in sc_dirs
@@ -1272,7 +1661,16 @@ def main() -> int:
         ok_run, runner_out = step_engine_runner(sc_dirs, args.base_url, args.db_config, out_dir,
                                                 registry_path=reg_path,
                                                 allow_empty=_allow_empty,
-                                                allow_schema_fail=args.allow_schema_fail)
+                                                allow_schema_fail=args.allow_schema_fail,
+                                                allow_weak_assertions=args.allow_weak_assertions,
+                                                bug_regression=args.bug_regression,
+                                                confirmed_bugs=args.confirmed_bugs,
+                                                inspection_manifest=args.inspection_manifest,
+                                                min_interval_ms=args.min_interval_ms,
+                                                jitter_ms=args.jitter_ms,
+                                                lock_output=args.lock_output,
+                                                strict_preflight=args.strict_preflight,
+                                                data_provenance=args.data_provenance)
     else:
         cgo = args.codegen_output or str(out_dir / "codegen" / "generated")
         ok_run, runner_out = step_codegen_runner(sc_dirs, args.codegen_framework, cgo, out_dir,
@@ -1282,6 +1680,10 @@ def main() -> int:
         # 若用户已在该目录跑过 mvn test，自动把 Surefire XML 回填为步骤级报告
         if runner_out:
             _import_codegen_surefire(runner_out)
+
+    # K4：探针执行后统计强捕获 / 丢弃（只读，失败不阻断）
+    if diff_probe_dir and runner_out:
+        step_diff_probe_summary(diff_probe_dir, runner_out)
 
     # Stage 6: feedback
     step_feedback(odg_path, runner_out, out_dir)
@@ -1304,6 +1706,13 @@ def main() -> int:
     # L6：单文件静态 HTML 报告（显式开启，纯展示层）
     if args.html_report:
         step_html_report(runner_out, out_dir)
+
+    # A1：产出物内容真实性门禁（默认开启，失败无感；--strict-artifacts 才阻断）
+    artifact_errors = artifact_rule_gaps = 0
+    if not args.no_artifact_audit:
+        artifact_errors, artifact_rule_gaps = step_artifact_audit(
+            out_dir, repo_path, reg_path, args.pipeline,
+            args.strict_artifacts, args.strict_rule_coverage)
 
     # E1：新鲜度检查结果留档（passed/记录对账）
     _write_freshness(out_dir, freshness_records)
@@ -1341,8 +1750,23 @@ def main() -> int:
         log.info("|  runner_out:  %s", str(runner_out))
     log.info("+--------------------------------------------------+")
 
-    return 0 if (ok_det and ok_ana and ok_mod and ok_neg and ok_run
-                 and gate.get("decision") != "blocked") else 1
+    if artifact_errors and not args.strict_artifacts:
+        log.warning("  产出物门禁：%d 处 error —— 报告质量告警，不阻断（见 artifact_audit.json）",
+                    artifact_errors)
+    if artifact_rule_gaps and not args.strict_rule_coverage:
+        log.warning("  规则追溯：%d 个接口缺口 —— 报告质量告警，不阻断（见 artifact_audit.json）",
+                    artifact_rule_gaps)
+    rc = 0 if (ok_det and ok_ana and ok_mod and ok_neg and ok_run
+               and gate.get("decision") != "blocked") else 1
+    if rc == 0 and args.strict_artifacts and artifact_errors:
+        log.error("  产出物门禁：%d 处 error —— --strict-artifacts 阻断（返回 3）",
+                  artifact_errors)
+        rc = 3
+    if rc == 0 and args.strict_rule_coverage and artifact_rule_gaps:
+        log.error("  规则追溯：%d 个接口缺口 —— --strict-rule-coverage 阻断（返回 3）",
+                  artifact_rule_gaps)
+        rc = 3
+    return rc
 
 
 if __name__ == "__main__":

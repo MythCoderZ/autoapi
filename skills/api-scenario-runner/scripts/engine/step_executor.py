@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import random
 import re
+import threading
 import time
 from typing import Any
 
@@ -17,7 +19,7 @@ from .assertion_engine import (
     run_status_assertion,
 )
 from .auth_handler import AuthHandler
-from .db_helper import DbHelper, run_db_asserts
+from .db_helper import DbHelper, _sanitize_identifier, run_db_asserts
 from .extractor import extract_vars
 from .redact import redact_body_text, redact_headers, redact_payload
 from .security_check import _step_safety_check
@@ -27,6 +29,127 @@ log = logging.getLogger("engine.step")
 
 _IDEMPOTENT_METHODS = {"GET", "HEAD", "OPTIONS"}
 _VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+class RequestThrottle:
+    """T1：全局请求节流（可选）。发起请求前强制最小间隔 + 随机抖动。
+
+    默认 min_interval_ms=jitter_ms=0 时 `wait()` 立即返回 0，完全不改变行为。
+    等待时长由调用方从 step 计时里扣除，避免污染 duration/超时口径。
+    """
+
+    def __init__(self, min_interval_ms: float = 0, jitter_ms: float = 0,
+                 clock=None, sleep=None, uniform=None) -> None:
+        self.min_interval_ms = max(0.0, float(min_interval_ms or 0))
+        self.jitter_ms = max(0.0, float(jitter_ms or 0))
+        self._clock = clock or time.monotonic
+        self._sleep = sleep or time.sleep
+        self._uniform = uniform or random.uniform
+        self._lock = threading.Lock()
+        self._next_allowed_ms = 0.0
+
+    @property
+    def enabled(self) -> bool:
+        return self.min_interval_ms > 0 or self.jitter_ms > 0
+
+    def wait(self) -> float:
+        """按需等待，返回实际等待毫秒数（0 表示未等待）。"""
+        if not self.enabled:
+            return 0.0
+        with self._lock:
+            now_ms = self._clock() * 1000.0
+            delay_ms = max(0.0, self._next_allowed_ms - now_ms)
+            if self.jitter_ms > 0:
+                delay_ms += self._uniform(0.0, self.jitter_ms)
+            if delay_ms > 0:
+                self._sleep(delay_ms / 1000.0)
+            # 下一允许时刻从"本次实际发起时刻"起算，间隔不会被请求耗时吃掉
+            self._next_allowed_ms = self._clock() * 1000.0 + self.min_interval_ms
+            return delay_ms
+
+    def reset(self) -> None:
+        with self._lock:
+            self._next_allowed_ms = 0.0
+
+
+# 进程级当前节流器（由 engine_runner 按 CLI 参数配置；默认关闭）
+_THROTTLE = RequestThrottle()
+
+
+def configure_throttle(min_interval_ms: float = 0, jitter_ms: float = 0) -> RequestThrottle:
+    """配置全局请求节流器（默认参数等价于关闭）。"""
+    global _THROTTLE
+    _THROTTLE = RequestThrottle(min_interval_ms, jitter_ms)
+    return _THROTTLE
+
+
+def current_throttle() -> RequestThrottle:
+    return _THROTTLE
+
+
+# K1（借鉴 AI 接口测试平台第 4/5 篇）：环境受阻归因档。
+# 502/503/504 与网关/代理返回的错误页属"环境或上游未就绪"，不是被测接口缺陷；
+# 仅在 500 且响应体带网关/代理特征时降级，带业务异常栈的 500 仍判 real_bug。
+_ENV_GATEWAY_STATUS = {502, 503, 504}
+_ENV_GATEWAY_MARKERS = (
+    "bad gateway", "service unavailable", "gateway timeout",
+    "no healthy upstream", "upstream connect error",
+)
+_ENV_PROXY_MARKERS = ("nginx", "openresty", "tengine", "haproxy", "envoy")
+_ENV_HTML_MARKERS = ("<html", "<!doctype html")
+_ENV_PATH_MISROUTE_MARKERS = ("no handler found", "no mapping for", "whitelabel error page")
+
+
+def _expects_5xx(expected_status: Any) -> bool:
+    """期望本身声明 5xx（负向契约允许）时不按环境受阻降级。"""
+    values = expected_status if isinstance(expected_status, list) else [expected_status]
+    ints = [v for v in values if isinstance(v, int)]
+    return bool(ints) and all(500 <= v < 600 for v in ints)
+
+
+def _env_blocked_verdict(http_resp: dict, actual_status: Any,
+                         expected_status: Any) -> dict | None:
+    """环境受阻归类（纯规则）：命中返回 classification，未命中返回 None。"""
+    if _expects_5xx(expected_status):
+        return None
+    body = str(http_resp.get("body_truncated") or "")
+    lower = body.lower()
+    ctype = str(http_resp.get("content_type") or "").lower()
+    snippet = body[:160].replace("\n", " ")
+    is_html = "text/html" in ctype or any(m in lower for m in _ENV_HTML_MARKERS)
+    gateway_marked = any(m in lower for m in _ENV_GATEWAY_MARKERS)
+    proxy_marked = any(m in lower for m in _ENV_PROXY_MARKERS)
+
+    if actual_status in _ENV_GATEWAY_STATUS:
+        return {
+            "category": "environment_unavailable",
+            "evidence": [f"status={actual_status}（网关/上游不可用，非接口缺陷）",
+                         f"body: {snippet}" if snippet else "body: <空>"],
+            "confidence": 0.92,
+        }
+    if isinstance(actual_status, int) and 500 <= actual_status < 600 \
+            and (gateway_marked or proxy_marked):
+        return {
+            "category": "environment_unavailable",
+            "evidence": [f"status={actual_status}，响应含网关/代理特征",
+                         f"body: {snippet}"],
+            "confidence": 0.90,
+        }
+    if actual_status == 200 and is_html and (proxy_marked or gateway_marked):
+        return {
+            "category": "environment_unavailable",
+            "evidence": ["HTTP 200 但响应为网关/代理 HTML 页，非接口 JSON",
+                         f"body: {snippet}"],
+            "confidence": 0.85,
+        }
+    if actual_status == 404 and any(m in lower for m in _ENV_PATH_MISROUTE_MARKERS):
+        return {
+            "category": "param_invalid",
+            "evidence": ["404 且响应为'未找到处理器/白标错误页'（路径前缀或路由不匹配）",
+                         f"body: {snippet}"],
+            "confidence": 0.75,
+        }
+    return None
 
 
 def _redact_headers(headers: dict | None) -> dict:
@@ -51,7 +174,8 @@ def _collect_var_refs(value: Any) -> list[str]:
     return sorted(set(refs))
 
 
-def _classify_failure(sr: dict, step: dict, prev_steps: list[dict]) -> dict:
+def _classify_failure(sr: dict, step: dict, prev_steps: list[dict],
+                      env_blocked_heuristic: bool = True) -> dict:
     if sr.get("failure_classification"):
         return sr["failure_classification"]
     http_resp = sr.get("http_response", {})
@@ -75,6 +199,13 @@ def _classify_failure(sr: dict, step: dict, prev_steps: list[dict]) -> dict:
                 "evidence": [f"前置 step '{ps.get('name')}' 失败"],
                 "confidence": 0.85,
             }
+
+    # K1：环境受阻归因（默认开启，--no-env-blocked-heuristic 关闭）。
+    # 必须晚于前置步骤传染判定、早于 real_bug 判定，避免网关不可用污染缺陷率。
+    if env_blocked_heuristic:
+        _env = _env_blocked_verdict(http_resp, actual_status, expected_status)
+        if _env:
+            return _env
 
     if actual_status in (401, 403):
         auth_pats = [
@@ -231,10 +362,55 @@ def _quick_assert(response: requests.Response, assertion: dict, vars_pool: Varia
     return True
 
 
+def _run_data_prechecks(prechecks: list[dict], db_helper: DbHelper,
+                        vars_pool: VariablesPool) -> dict:
+    """D8：发请求前的只读数据自检（唯一键是否已存在 / 外键是否可解析）。
+
+    DB 不可用时整体跳过并告警，绝不阻断主流程（未配库项目行为不变）。
+    """
+    if not db_helper.connect():
+        return {"results": [], "blocked": [], "skipped": "DB 未连接，数据自检跳过"}
+    results: list[dict] = []
+    blocked: list[dict] = []
+    for pc in prechecks:
+        if not isinstance(pc, dict):
+            continue
+        kind = pc.get("kind")
+        table = _sanitize_identifier(pc.get("table") or "")
+        column = _sanitize_identifier(pc.get("column") or "")
+        field = pc.get("field") or ""
+        if kind not in ("unique_absent", "fk_exists") or not table or not column:
+            continue
+        value = vars_pool.resolve("${" + field + "}") if field else None
+        if value is None or "$" in str(value) or value == "":
+            results.append({"kind": kind, "field": field, "state": "unavailable",
+                            "detail": "字段值未解析，自检跳过"})
+            continue
+        rows = db_helper.query(f"SELECT COUNT(*) AS cnt FROM {table} WHERE {column} = %s",
+                               (value,))
+        if rows and "cnt" in rows[0]:
+            count = int(rows[0].get("cnt") or 0)
+        else:
+            count = len(rows)
+        ok = count == 0 if kind == "unique_absent" else count > 0
+        entry = {"kind": kind, "field": field, "table": table, "column": column,
+                 "count": count, "state": "verified" if ok else "failed"}
+        results.append(entry)
+        if not ok:
+            detail = (f"唯一键已存在：{table}.{column} 命中 {count} 行（重复创建会 409）"
+                      if kind == "unique_absent"
+                      else f"外键不存在：{table}.{column} 无匹配行（服务端会因父记录缺失拒绝）")
+            blocked.append({**entry, "detail": detail})
+    return {"results": results, "blocked": blocked}
+
+
 def execute_step(step: dict, base_url: str, vars_pool: VariablesPool,
                  auth_handler: AuthHandler, db_helper: DbHelper,
                  evidence_kind: str = "fact", phase: str = "steps",
-                 failed_producers: set[str] | None = None) -> dict:
+                 failed_producers: set[str] | None = None,
+                 env_blocked_heuristic: bool = True,
+                 allow_extract_deep_search: bool = False,
+                 throttle: "RequestThrottle | None" = None) -> dict:
     failed_producers = failed_producers or set()
     step_name = step.get("name", "unnamed")
     method = step.get("method", "GET").upper()
@@ -390,6 +566,28 @@ def execute_step(step: dict, base_url: str, vars_pool: VariablesPool,
         step_report["finished_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
         return step_report
 
+    # D8：执行前的数据自检（唯一键是否已存在 / 外键是否可解析）。
+    # 只读检查；DB 不可用时跳过告警，不阻断主流程。
+    precheck_cfg = step.get("data_precheck") or []
+    if precheck_cfg:
+        pc = _run_data_prechecks(precheck_cfg, db_helper, vars_pool)
+        step_report["data_precheck"] = {"results": pc["results"], "blocked": pc["blocked"]}
+        if pc.get("skipped"):
+            step_report["data_precheck"]["skipped"] = pc["skipped"]
+            log.warning("D8 数据自检跳过（不阻断）: %s", pc["skipped"])
+        if pc["blocked"]:
+            step_report["status"] = "blocked"
+            step_report["evidence_state"] = "blocked"
+            step_report["precheck_failed"] = True
+            step_report["needs_input"] = True
+            step_report["failure_classification"] = {
+                "category": "data_precheck_failed",
+                "evidence": [b.get("detail", "") for b in pc["blocked"]],
+                "confidence": 0.9,
+            }
+            step_report["finished_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+            return step_report
+
     expected_status = step.get("expected_status")
     if expected_status is not None and "status_code" not in assertions:
         assertions = {**assertions, "status_code": expected_status}
@@ -408,6 +606,8 @@ def execute_step(step: dict, base_url: str, vars_pool: VariablesPool,
 
     last_response: requests.Response | None = None
     last_exception: str | None = None
+    _throttle = throttle if throttle is not None else _THROTTLE
+    throttle_wait_ms = 0.0
 
     for attempt in range(1, max_attempts + 1):
         step_report["retry"]["attempts"] = attempt
@@ -420,6 +620,10 @@ def execute_step(step: dict, base_url: str, vars_pool: VariablesPool,
             override = step.get("method_override")
             if override and override.upper() != method:
                 send_headers = {**merged_headers, "X-HTTP-Method-Override": override.upper()}
+            # T1：发起请求前的最小间隔 + 抖动（默认关闭，等待不计入 step 计时）
+            _wait_ms = _throttle.wait()
+            if _wait_ms:
+                throttle_wait_ms += _wait_ms
             resp = _do_http_request(method, base_url + resolved_path, send_headers, req_query,
                                     req_body, timeout_ms / 1000.0)
             last_response = resp
@@ -451,7 +655,11 @@ def execute_step(step: dict, base_url: str, vars_pool: VariablesPool,
                 continue
             break
 
-    step_report["retry"]["total_ms"] = round((time.time() - start_ts) * 1000, 1)
+    step_report["retry"]["total_ms"] = round(
+        max(0.0, (time.time() - start_ts) * 1000 - throttle_wait_ms), 1)
+    # T1：节流等待单独留痕，不污染 duration/性能趋势（默认关闭时不输出）
+    if throttle_wait_ms:
+        step_report["throttle_wait_ms"] = round(throttle_wait_ms, 1)
 
     if last_response is None:
         # P0（Awesome QA Skills）：环境异常（连接失败/超时/未收到响应）不是被测服务缺陷，
@@ -492,8 +700,14 @@ def execute_step(step: dict, base_url: str, vars_pool: VariablesPool,
     all_assertions.extend(run_header_assertions(resp, assertions))
     all_assertions.append(run_schema_assertion(resp, assertions))
 
-    extract_results = extract_vars(resp, step.get("extract"), vars_pool, producer=step_name)
+    extract_results = extract_vars(resp, step.get("extract"), vars_pool, producer=step_name,
+                                   allow_deep_search=allow_extract_deep_search)
     step_report["extract_results"] = extract_results
+    # K6：深搜兜底候选只留痕（默认不注入），仅在存在时输出
+    _fallback = [r.get("fallback_candidate") for r in extract_results
+                 if r.get("fallback_candidate")]
+    if _fallback:
+        step_report["fallback_candidates"] = _fallback
 
     required_failed = [r for r in extract_results
                        if not r.get("extracted") and r.get("required", True)]
@@ -506,11 +720,39 @@ def execute_step(step: dict, base_url: str, vars_pool: VariablesPool,
     db_results = run_db_asserts(db_helper, db_asserts, vars_pool)
     step_report["db_results"] = db_results
 
+    # Z1/Z2：数据侧取证记账。unavailable（未连库/驱动缺失/锚定值缺失）不计通过；
+    # 仅在存在 unavailable 或场景显式声明 anchor 时才输出，老场景报告字节不变。
+    _db_unavailable = [r for r in db_results if r.get("state") == "unavailable"]
+    _anchor_declared = any(isinstance(da, dict) and isinstance(da.get("anchor"), dict)
+                           and da.get("anchor") for da in (db_asserts or []))
+    if _db_unavailable or _anchor_declared:
+        _data_evidence: dict = {}
+        if _db_unavailable:
+            _data_evidence["unavailable"] = [
+                {"table": r.get("table"), "reason": r.get("details", "")}
+                for r in _db_unavailable
+            ]
+        if _anchor_declared:
+            _data_evidence["anchored"] = sum(1 for r in db_results if r.get("anchored"))
+            _data_evidence["unanchored"] = sum(1 for r in db_results if not r.get("anchored"))
+        step_report["data_evidence"] = _data_evidence
+
     assertion_passed = all(a.get("passed", True) for a in all_assertions)
-    db_passed = all(a.get("passed", True) for a in db_results)
+    # 三态口径：只有 failed 参与失败判定，unavailable 既不判失败也不判通过
+    db_failed = any(r.get("state") == "failed" for r in db_results)
     step_report["assertions"] = all_assertions
 
-    if assertion_passed and db_passed:
+    if assertion_passed and not db_failed and _db_unavailable:
+        # 断言通过但数据侧取证不可用 → 无法证明数据落地，记 not_verified
+        step_report["status"] = "not_verified"
+        step_report["evidence_state"] = "executed"
+        step_report["failure_classification"] = {
+            "category": "data_evidence_unavailable",
+            "evidence": [f"{len(_db_unavailable)} 条 db_asserts 取证不可用（DB 未连接/锚定值未解析）",
+                         "HTTP 断言已通过，但数据侧无法证明，不计入通过"],
+            "confidence": 0.95,
+        }
+    elif assertion_passed and not db_failed:
         step_report["status"] = "passed"
         step_report["evidence_state"] = "executed"
     elif evidence_kind == "inference":
@@ -518,7 +760,8 @@ def execute_step(step: dict, base_url: str, vars_pool: VariablesPool,
         step_report["evidence_state"] = "executed"
         # P0-5: 负向推断步骤的失败是"被测服务未按预期拒绝非法输入"，
         # 属于被测服务缺陷，不应被后续步骤当作前置失败传染（test_fragile）。
-        step_report["failure_classification"] = _classify_failure(step_report, step, [])
+        step_report["failure_classification"] = _classify_failure(
+            step_report, step, [], env_blocked_heuristic=env_blocked_heuristic)
     else:
         step_report["status"] = "failed"
         step_report["evidence_state"] = "executed"

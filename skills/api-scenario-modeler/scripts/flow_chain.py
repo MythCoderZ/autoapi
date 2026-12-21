@@ -309,6 +309,169 @@ def _safe_entity(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(name or "").lower()).strip("_") or "entity"
 
 
+# ── M1：反向流程编排（从目标接口反推依赖链） ─────────────────────────────
+
+def _norm_key(name: Any) -> str:
+    return str(name or "").replace("_", "").replace("-", "").lower()
+
+
+def _has_id_response(intf: dict) -> bool:
+    for f in (intf.get("response") or {}).get("body_fields") or []:
+        if isinstance(f, dict) and _norm_key(f.get("json_name") or f.get("name")) == "id":
+            return True
+    return "id" in str((intf.get("response") or {}).get("primary_type") or "").lower()
+
+
+def _path_is_prefix(short_path: str, long_path: str) -> bool:
+    """字面前缀判定：/api/orders 是 /api/orders/{id}/refund 的资源前缀。
+
+    仅做逐段字面比较（不折叠占位符），保守避免跨资源误判。
+    """
+    short = [s for s in str(short_path or "").split("/") if s]
+    long = [s for s in str(long_path or "").split("/") if s]
+    return bool(short) and len(short) < len(long) and long[:len(short)] == short
+
+
+def _required_params(intf: dict) -> list[tuple[str, str]]:
+    """目标接口的必需入参（位置, 名称）：路径占位符 + required 的 body 字段。
+
+    只反推「必需」参数，避免为可选字段编造依赖；路径占位符一律视为必需。
+    """
+    out: list[tuple[str, str]] = []
+    for name in re.findall(r"\{([^}:]+)", _intf_path(intf)):
+        out.append(("path", name))
+    for f in (intf.get("request") or {}).get("body_fields") or []:
+        if not isinstance(f, dict) or not f.get("required"):
+            continue
+        name = f.get("json_name") or f.get("name")
+        if name:
+            out.append(("body", str(name)))
+    return out
+
+
+def _producer_for(registry: dict, interfaces: list[dict], consumer: dict,
+                  location: str, name: str) -> tuple[dict, str, str] | None:
+    """为一个必需入参查找上游生产者：(生产者接口, 响应字段, 命中规则)。
+
+    规则只有两条可达边：registry.param_flows 显式源码推断、同实体创建型上游响应 id；
+    未命中返回 None（调用方记入 unresolved_required，不填默认值）。
+    """
+    consumer_id = consumer.get("id")
+    for pf in registry.get("param_flows") or []:
+        to, frm = pf.get("to") or {}, pf.get("from") or {}
+        if to.get("api") != consumer_id:
+            continue
+        if _norm_key(to.get("param")) != _norm_key(name):
+            continue
+        producer, _how = resolve_interface(str(frm.get("api") or ""), interfaces)
+        if not producer or producer.get("id") == consumer_id:
+            continue
+        field = str(frm.get("field") or "")
+        if field:
+            return producer, field, "param_flows"
+    if location not in ("path", "body"):
+        return None
+    entity = business_entity(_intf_path(consumer))
+    consumer_path = _intf_path(consumer)
+    if not entity or entity == "resource":
+        return None
+    # body 侧只反推 id 类字段：非 id 字段（nonce/amount…）无法由「创建响应 id」供给，
+    # 必须落到 unresolved_required 交人工，不得用 id 顶替。
+    id_like = _norm_key(name) == "id" or _norm_key(name).endswith("id")
+    if location == "body" and not id_like:
+        return None
+    best: dict | None = None
+    for intf in interfaces:
+        if intf.get("id") == consumer_id:
+            continue
+        method = str(intf.get("method", "")).upper()
+        if method not in ("POST", "PUT"):
+            continue
+        producer_path = _intf_path(intf)
+        # 同实体：业务实体名一致；或生产路径是该目标路径的资源前缀
+        # （如 /api/orders 之于 /api/orders/{id}/refund，避免动作动词未收录时漏判）
+        if business_entity(producer_path) != entity and not _path_is_prefix(producer_path,
+                                                                         consumer_path):
+            continue
+        # 子资源写接口（/orders/{id}/items）不是该实体的创建者
+        if method == "POST" and re.search(r"\{[^}]+\}", producer_path):
+            continue
+        if not _has_id_response(intf):
+            continue
+        if best is None or (method == "POST" and str(best.get("method", "")).upper() != "POST"):
+            best = intf
+    if best is None:
+        return None
+    return best, "id", "same_entity_create"
+
+
+def build_reverse_chain(registry: dict, target_ref: str, *,
+                        max_depth: int = 4, max_steps: int = 8) -> dict | None:
+    """M1：以目标接口为根反推依赖链，返回候选链 dict（draft，不发布）。
+
+    与 build_candidates 的「按实体正向分组」互补：入口是「我要测这个接口」，
+    沿 registry.param_flows + 同实体创建型上游递归解析必需入参来源，按拓扑序排列。
+    无法解析的必需参数不跳步、不填默认值，记入 unresolved_required 由调用方显式标注。
+    """
+    interfaces = list(registry.get("interfaces") or [])
+    target, _how = resolve_interface(target_ref, interfaces)
+    if not target:
+        return None
+    ordered: list[dict] = []
+    ordered_ids: set[str] = set()
+    edges: list[dict] = []
+    unresolved: list[dict] = []
+    visiting: set[str] = set()
+
+    def visit(intf: dict, depth: int) -> None:
+        api_id = str(intf.get("id") or "")
+        if not api_id or api_id in visiting or depth > max_depth:
+            return
+        if len(ordered) >= max_steps and api_id not in ordered_ids:
+            return
+        visiting.add(api_id)
+        for location, name in _required_params(intf):
+            producer = _producer_for(registry, interfaces, intf, location, name)
+            if not producer:
+                unresolved.append({
+                    "api_id": api_id, "location": location, "param": name,
+                    "reason": "无上游生产者（param_flows / 同实体创建均未命中）",
+                })
+                continue
+            producer_intf, field, rule = producer
+            edges.append({
+                "api_id": api_id, "location": location, "param": name,
+                "from_api": producer_intf.get("id"), "from_field": field, "rule": rule,
+            })
+            visit(producer_intf, depth + 1)
+        visiting.discard(api_id)
+        if api_id not in ordered_ids:
+            ordered_ids.add(api_id)
+            ordered.append(intf)
+
+    visit(target, 0)
+    # 单步链没有流程价值：交回既有策略，避免产出「1 接口场景」
+    if len(ordered) < 2:
+        return None
+    api_ids = [str(i.get("id")) for i in ordered]
+    digest = hashlib.sha256("|".join(api_ids).encode("utf-8")).hexdigest()[:8]
+    entity = _safe_entity(business_entity(_intf_path(target)))
+    return {
+        "id": f"candidate_reverse_{entity}_{digest}",
+        "name": f"目标 {target.get('id')} 反向依赖链",
+        "target_api": target.get("id"),
+        "order_source": "reverse_target",
+        "status": "draft",
+        "score": round(0.4 + min(len(ordered), 5) / 5.0 * 0.4, 4),
+        "evidence": [f"reverse_target:{target.get('id')}"] + [
+            f"edge:{e['from_api']}->{e['api_id']}:{e['param']}({e['rule']})"
+            for e in edges],
+        "steps": [{"api": api_id} for api_id in api_ids],
+        "dependencies": edges,
+        "unresolved_required": unresolved,
+    }
+
+
 def write_candidates(candidates: list[dict], out_dir: Path) -> list[Path]:
     written: list[Path] = []
     if not candidates:

@@ -121,6 +121,75 @@ def _baseline_diff(f: dict, registry: dict) -> dict:
     return diff
 
 
+# K3（借鉴 AI 接口测试平台第 5 篇）：诊断红线。
+# 假设一律标「待验证」；报告区分「已观测事实 / 待验证推演 / 缺失信息」，并做断言词自检。
+_ASSERTIVE_TERMS = ("已确认", "确实", "必然", "一定是", "确定是", "根因是", "就是")
+_HYPOTHESIS_STATUS = "待验证"
+
+
+def _build_facts(f: dict, diff: dict) -> list[str]:
+    """只引用报告已观测字段，禁止把推演写成事实。"""
+    facts: list[str] = []
+    resp = f.get("http_response") or {}
+    status = resp.get("status_code")
+    if status is not None:
+        facts.append(f"HTTP {status}")
+    else:
+        facts.append("未收到 HTTP 响应")
+    dur = f.get("duration_ms")
+    if dur:
+        facts.append(f"耗时 {dur}ms")
+    fc = f.get("failure_classification") or {}
+    for ev in (fc.get("evidence") or [])[:3]:
+        facts.append(f"分类证据: {ev}")
+    for df in (diff.get("fields") or [])[:5]:
+        facts.append(f"基线差异 {df.get('field')}: 期望 {df.get('expected')} / 实际 {df.get('actual')}")
+    return facts
+
+
+def _build_inferences(hypotheses: list[dict]) -> list[dict]:
+    """把假设统一转成「待验证」推演条目，供人工按 verify_by 复核。"""
+    return [
+        {
+            "layer": h.get("layer"),
+            "hypothesis": h.get("hypothesis"),
+            "status": _HYPOTHESIS_STATUS,
+            "verify_by": h.get("verify_request"),
+        }
+        for h in hypotheses
+    ]
+
+
+def _missing_info(f: dict, report: dict) -> list[str]:
+    """按报告实际字段推导缺失信息，不做无依据断言。"""
+    missing: list[str] = []
+    resp = f.get("http_response") or {}
+    status = resp.get("status_code")
+    if status is None:
+        missing.append("缺服务端响应（未收到 HTTP 响应，需确认服务存活与网络）")
+    elif isinstance(status, int) and status >= 500:
+        missing.append("缺服务端日志栈（需服务端按 traceId 检索异常）")
+    if not ((report.get("config_fingerprint") or {}).get("git_head")):
+        missing.append("缺被测服务版本 / commit 标识")
+    missing.append("缺复现率（本轮仅单次执行，未做重复观测）")
+    missing.append("缺服务端 trace id（响应头未持久化到失败明细）")
+    return missing
+
+
+def _self_check(texts: list[str]) -> dict:
+    """自检：发现无证据断言词即降级为待验证并留痕。"""
+    hits: list[str] = []
+    for text in texts:
+        for term in _ASSERTIVE_TERMS:
+            if term in (text or ""):
+                hits.append(term)
+    return {
+        "assertive_terms_found": sorted(set(hits)),
+        "adjusted": len(hits),
+        "note": "命中无证据断言词时，结论一律降级为「待验证」，不得直接对外称已确认",
+    }
+
+
 def _hypotheses(f: dict, diff: dict) -> list[dict]:
     """生成按置信度排序的根因假设，每条含 layer + suggestions + 验证请求 + 修复建议。"""
     resp = f.get("http_response") or {}
@@ -222,6 +291,12 @@ def _hypotheses(f: dict, diff: dict) -> list[dict]:
         })
 
     hypotheses.sort(key=lambda h: h["confidence"], reverse=True)
+    # K3：所有假设强制「待验证」，修复方向不得写成已确认结论。
+    for h in hypotheses:
+        h["status"] = _HYPOTHESIS_STATUS
+        _fd = str(h.get("fix_direction") or "")
+        if not _fd.startswith("待验证方向："):
+            h["fix_direction"] = f"待验证方向：{_fd}" if _fd else "待验证方向：待人工确认"
     return hypotheses
 
 
@@ -233,6 +308,7 @@ def diagnose(report: dict, registry: dict | None, scenario_id: str | None) -> di
     items = []
     for f in failures:
         diff = _baseline_diff(f, registry or {})
+        hypotheses = _hypotheses(f, diff)
         item = {
             "scenario_id": f.get("scenario_id"),
             "api_id": f.get("api_id"),
@@ -243,8 +319,14 @@ def diagnose(report: dict, registry: dict | None, scenario_id: str | None) -> di
             "duration_ms": f.get("duration_ms"),
             "repro_curl": _build_curl(f, report.get("base_url", "")),
             "baseline_diff": diff,
-            "hypotheses": _hypotheses(f, diff),
+            "hypotheses": hypotheses,
+            # K3：事实 / 待验证推演 / 缺失信息三栏 + 自检（纯增量字段）
+            "facts": _build_facts(f, diff),
+            "inferences": _build_inferences(hypotheses),
+            "missing_info": _missing_info(f, report),
         }
+        item["self_check"] = _self_check(
+            [h.get("hypothesis", "") + h.get("fix_direction", "") for h in hypotheses])
         items.append(item)
 
     result = {
@@ -280,9 +362,22 @@ def _render_markdown(result: dict) -> str:
             lines.append(f"- {item['baseline_diff']['note']}")
         for df in item["baseline_diff"].get("fields", []):
             lines.append(f"- `{df['field']}`: 期望 `{df['expected']}` vs 实际 `{df['actual']}` → {df['delta']}")
+        lines.append("\n### 已观测事实")
+        for fact in item.get("facts") or []:
+            lines.append(f"- {fact}")
+        lines.append("\n### 缺失信息（补齐后再下结论）")
+        for mi in item.get("missing_info") or []:
+            lines.append(f"- {mi}")
+        lines.append("\n### 待验证推演（不得当作定论）")
+        lines.append(f"- 推演条数: {len(item.get('inferences') or [])}，全部标 `{_HYPOTHESIS_STATUS}`")
+        _sc = item.get("self_check") or {}
+        if _sc.get("adjusted"):
+            lines.append(f"- 自检降级: {_sc.get('adjusted')} 处命中无证据断言词 "
+                         f"({', '.join(_sc.get('assertive_terms_found') or [])})")
         lines.append("\n### 根因假设（按置信度排序）")
         for h in item["hypotheses"]:
-            lines.append(f"- **[{h['layer']}]** (置信度 {h['confidence']}) {h['hypothesis']}")
+            lines.append(f"- **[{h['layer']}]** (置信度 {h['confidence']} / "
+                         f"{h.get('status', _HYPOTHESIS_STATUS)}) {h['hypothesis']}")
             for s in h["suggestions"]:
                 lines.append(f"  - 建议: {s}")
             lines.append(f"  - 验证: `{h['verify_request']}`")

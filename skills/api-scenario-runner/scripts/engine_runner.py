@@ -65,9 +65,13 @@ from engine.step_executor import (
     _collect_var_refs,
     _do_http_request,
     _quick_assert,
+    configure_throttle,
+    current_throttle,
     execute_step,
 )
 from engine.self_heal import execute_step_with_self_heal
+from engine.preflight_lint import aggregate, lint_scenario
+from engine.output_lock import OutputLock, OutputLockError
 from engine.failure_tracker import FailureTracker
 from engine.predict import Predictor
 from engine.evolution import EvolutionEngine
@@ -213,6 +217,31 @@ def _effective_assertion_count(step: dict) -> int:
     return count + len(step.get("db_results") or [])
 
 
+_WEAK_ASSERTION_TYPES = {"status_code"}
+
+
+def _assertion_strength(step: dict, allow_weak: bool = False) -> str:
+    """断言强度（N29）：verified / weak / not_verified / not_executed。
+
+    weak = 只声明了 status_code 这类「HTTP 成功即通过」的弱断言（占位断言不计）；
+    verified = 至少一条业务断言（jsonpath/header/body/db/非占位 schema 等）。
+    allow_weak=True 为显式逃生口：把 weak 按 verified 记账，恢复历史口径。
+    """
+    if step.get("evidence_state") != "executed":
+        return "not_executed"
+    # Z1：数据侧取证不可用（声明了 db_asserts 但查不了库/锚定值缺失）→ 不计 verified
+    if (step.get("data_evidence") or {}).get("unavailable"):
+        return "not_verified"
+    if step.get("db_results"):
+        return "verified"
+    effective = [a for a in step.get("assertions") or [] if not a.get("placeholder")]
+    if not effective:
+        return "not_verified"
+    if all(a.get("type") in _WEAK_ASSERTION_TYPES for a in effective):
+        return "verified" if allow_weak else "weak"
+    return "verified"
+
+
 def _match_known_issue(tracker, api_id: str) -> dict | None:
     """N5/N12：按原始 id 与归一化前缀匹配已发布已知问题。"""
     if tracker is None or not api_id:
@@ -257,9 +286,68 @@ def _scenario_is_quarantined(tracker, scenario: dict) -> bool:
 # 8. 场景主执行流程
 # ──────────────────────────────────────────────────────────────────────────────
 
+def collect_runtime_knowledge(business_knowledge: dict | None,
+                              reports: list[dict]) -> list[dict]:
+    """A4：把 `layer=runtime`（运行时控制）的人工业务规则挂到本轮执行过的接口上。
+
+    只做运行时提醒与留证：不自动生成断言、不改静态 confidence、不阻断执行；
+    条目未落到本轮接口时不出现在结果里，默认（无 business_knowledge）返回空。
+    """
+    entries = [e for e in (business_knowledge or {}).get("entries") or []
+               if isinstance(e, dict) and e.get("layer") == "runtime"]
+    if not entries:
+        return []
+    executed: set[str] = set()
+    for report in reports or []:
+        for step in report.get("steps") or []:
+            api_id = step.get("api_id") or step.get("_api_id")
+            if api_id:
+                executed.add(str(api_id))
+    out: list[dict] = []
+    for entry in entries:
+        api_id = str(entry.get("api_id") or "")
+        if api_id not in executed:
+            continue
+        out.append({
+            "api_id": api_id,
+            "kind": entry.get("kind"),
+            "field": entry.get("field"),
+            "claim": entry.get("claim"),
+            "confirmed_by": entry.get("confirmed_by") or entry.get("by") or "",
+            "status": "unverified",
+            "note": "运行时人工规则：本轮未自动断言，需在断言/flow_data 中显式落实后核对",
+        })
+    return out
+
+
+def collect_unresolved_links(reports: list[dict]) -> list[dict]:
+    """M2：收集未解析必需入参（flow 模式禁止静默填默认值，runner 侧留证）。
+
+    仅统计被 `needs_input` 门禁阻断、请求未发送的步骤；默认路径（无此类步骤）返回空，
+    报告不新增字段。条数与 review_queue 的 `flow_data_required` 一一对应（同一 input_key），
+    二者以 modeler 的 flow_plan 为单一事实来源，此处只做执行期回执，不重复建账。
+    """
+    links: list[dict] = []
+    for report in reports or []:
+        for step in report.get("steps") or []:
+            if not step.get("needs_input"):
+                continue
+            links.append({
+                "scenario_id": report.get("scenario_id"),
+                "step_name": step.get("name"),
+                "api_id": step.get("api_id") or step.get("_api_id") or "",
+                "input_key": step.get("input_key") or "",
+                "path": step.get("path") or "",
+                "status": step.get("status") or "",
+                "note": "缺少可信来源：未填默认值、未发请求；补充 flow_data.yaml 后重跑",
+            })
+    return links
+
 def _run_phase_steps(steps: list[dict], phase_name: str, base_url: str,
                      vars_pool: VariablesPool, auth_handler: AuthHandler,
-                     db_helper: DbHelper, abort_on_failure: bool) -> tuple[list[dict], bool]:
+                     db_helper: DbHelper, abort_on_failure: bool,
+                     env_blocked_heuristic: bool = True,
+                     allow_extract_deep_search: bool = False) -> tuple[list[dict], bool]:
     """执行 prep / cleanup 阶段步骤，返回 (结果列表, 是否失败)。"""
     results: list[dict] = []
     failed = False
@@ -271,13 +359,16 @@ def _run_phase_steps(steps: list[dict], phase_name: str, base_url: str,
             continue
         try:
             sr = execute_step(step, base_url, vars_pool, auth_handler, db_helper,
-                              evidence_kind, phase=phase_name)
+                              evidence_kind, phase=phase_name,
+                              env_blocked_heuristic=env_blocked_heuristic,
+                              allow_extract_deep_search=allow_extract_deep_search)
         except Exception as exc:
             sr = {"name": step.get("name"), "phase": phase_name, "status": "failed",
                   "evidence_kind": evidence_kind,
                   "error": {"type": type(exc).__name__, "message": str(exc)}}
         if sr["status"] in ("failed", "failed_inference_assertion"):
-            sr["failure_classification"] = _classify_failure(sr, step, results)
+            sr["failure_classification"] = _classify_failure(
+                sr, step, results, env_blocked_heuristic=env_blocked_heuristic)
             failed = True
         results.append(sr)
         if failed and abort_on_failure:
@@ -291,7 +382,11 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
                  state_path: str | None = None,
                  tracker: "FailureTracker | None" = None,
                  dry_run: bool = False,
-                 allow_incomplete: bool = False) -> dict:
+                 allow_incomplete: bool = False,
+                 allow_weak_assertions: bool = False,
+                 env_blocked_heuristic: bool = True,
+                 allow_extract_deep_search: bool = False,
+                 data_provenance: bool = False) -> dict:
     """完整执行一个 scenario yaml, 返回 execution_report。"""
     scenario_id = scenario.get("scenario_id", "unknown")
     description = scenario.get("description", "")
@@ -329,6 +424,10 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
         "summary": {"total": len(steps), "passed": 0, "failed": 0, "skipped_plan": 0},
         "final_status": "unknown",
     }
+    # K4：一次性变更探针（ephemeral）。标记后不进入覆盖率分子/分母，单独记账。
+    _ephemeral = bool(scenario.get("ephemeral"))
+    if _ephemeral:
+        execution_report["ephemeral"] = True
 
     setup = scenario.get("setup") or {}
     for api_dbl in setup.get("api_double_check", []):
@@ -355,7 +454,9 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
     prep_cfg = scenario.get("prep") or {}
     prep_steps = _expand_steps(prep_cfg.get("steps") or [], vars_pool)
     prep_results, prep_failed = _run_phase_steps(
-        prep_steps, "prep", base_url, vars_pool, auth_handler, db_helper, abort_on_failure=True
+        prep_steps, "prep", base_url, vars_pool, auth_handler, db_helper, abort_on_failure=True,
+        env_blocked_heuristic=env_blocked_heuristic,
+        allow_extract_deep_search=allow_extract_deep_search
     )
     execution_report["prep"] = {"strategy": prep_cfg.get("strategy", ""), "steps": prep_results}
 
@@ -425,7 +526,9 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
                 try:
                     return execute_step_with_self_heal(
                         ps, base_url, vars_pool, auth_handler, db_helper,
-                        ps.get("evidence_kind", "fact"), scenario=scenario)
+                        ps.get("evidence_kind", "fact"), scenario=scenario,
+                        env_blocked_heuristic=env_blocked_heuristic,
+                        allow_extract_deep_search=allow_extract_deep_search)
                 except Exception as exc:
                     return {"name": ps.get("name"), "status": "failed",
                             "evidence_kind": ps.get("evidence_kind", "fact"),
@@ -441,7 +544,8 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
                     evidence_kind = ps.get("evidence_kind", "fact")
                     if sr["status"] in ("failed", "failed_inference_assertion"):
                         sr["failure_classification"] = _classify_failure(
-                            sr, ps, execution_report["steps"][:pre_count]
+                            sr, ps, execution_report["steps"][:pre_count],
+                            env_blocked_heuristic=env_blocked_heuristic
                         )
                         _known = _match_known_issue(
                             tracker, sr.get("api_id") or ps.get("_api_id", ""))
@@ -546,11 +650,34 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
 
         sr = execute_step_with_self_heal(step, base_url, vars_pool, auth_handler, db_helper,
                                          evidence_kind, failed_producers=_failed_producers,
-                                         scenario=scenario)
+                                         scenario=scenario,
+                                         env_blocked_heuristic=env_blocked_heuristic,
+                                         allow_extract_deep_search=allow_extract_deep_search)
+        if _ephemeral:
+            sr["ephemeral"] = True
+
+        # D3：值来源留痕（默认不输出）。猜出来的值可以发请求，但需单独记账，
+        # 不与"约束/真实数据推导"的值混为一谈。
+        if data_provenance and step.get("data_provenance"):
+            _prov = [p for p in step["data_provenance"] if isinstance(p, dict)]
+            sr["data_provenance"] = _prov
+            _guessed = [p for p in _prov if p.get("guessed")]
+            if _guessed:
+                sr["data_evidence"] = {
+                    **(sr.get("data_evidence") or {}),
+                    "guessed_fields": [p.get("field") for p in _guessed],
+                    "guessed_note": "猜测值不作为通过证据（不代表接口正确性）",
+                }
+        # D5：业务一致性候选随 --data-provenance 一并留痕（断言引擎不支持算术，
+        # 故只是待人工确认的候选，不参与 passed 判定）。
+        if data_provenance and step.get("consistency_candidates"):
+            sr["consistency_candidates"] = [
+                c for c in step["consistency_candidates"] if isinstance(c, dict)]
 
         if sr["status"] in ("failed", "failed_inference_assertion"):
             sr["failure_classification"] = _classify_failure(
-                sr, step, execution_report["steps"]
+                sr, step, execution_report["steps"],
+                env_blocked_heuristic=env_blocked_heuristic
             )
             # N5/N12：命中已发布已知问题 → 直接归 known_issue（观察项，不计缺陷）。
             # draft 不参与匹配，避免"未确认的猜测"掩盖真实回归。
@@ -603,6 +730,10 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
         elif sr["status"] == "skipped":
             # P0-7: 依赖未满足跳过，不计入 passed/failed
             pass
+        elif sr["status"] == "not_verified":
+            # Z1：数据侧取证不可用 → 真实执行但无有效数据证据，不计入 passed
+            execution_report["summary"]["not_verified"] = \
+                execution_report["summary"].get("not_verified", 0) + 1
         elif sr["status"] in ("error", "blocked", "not_run") or str(sr["status"]).startswith("SKIPPED"):
             # 未真实执行（环境异常/依赖阻断/各类跳过）不得计入 passed
             _key = sr["status"] if sr["status"] in ("error", "blocked") else "skipped_other"
@@ -614,7 +745,9 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
     cleanup_cfg = scenario.get("cleanup") or {}
     cleanup_steps = _expand_steps(cleanup_cfg.get("steps") or [], vars_pool)
     cleanup_results, cleanup_failed = _run_phase_steps(
-        cleanup_steps, "cleanup", base_url, vars_pool, auth_handler, db_helper, abort_on_failure=False
+        cleanup_steps, "cleanup", base_url, vars_pool, auth_handler, db_helper, abort_on_failure=False,
+        env_blocked_heuristic=env_blocked_heuristic,
+        allow_extract_deep_search=allow_extract_deep_search
     )
     execution_report["cleanup"] = {"strategy": cleanup_cfg.get("strategy", ""), "steps": cleanup_results}
 
@@ -709,31 +842,49 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
             and execution_report["final_status"] in ("passed", "passed_with_skips")):
         execution_report["final_status"] = "error"
 
-    # N16：结论回执态 —— "真实执行但零有效断言"标 not_verified（区别于 skipped 未执行），
-    # 防止"无断言即通过"的假绿灯。仅当所有执行步骤都无有效断言时才降级场景结论。
+    # N16/N29：结论回执态 —— 真实执行但零有效断言标 not_verified；
+    # 只声明 status_code 这类弱断言标 weak（同样不算 verified），
+    # 防止"无断言即通过"和"只查 HTTP 200 即通过"两种假绿灯。
     for _s in execution_report["steps"]:
-        if _s.get("evidence_state") == "executed":
-            _s["verification_status"] = (
-                "verified" if _effective_assertion_count(_s) else "not_verified")
-        else:
-            _s["verification_status"] = "not_executed"
+        _s["verification_status"] = _assertion_strength(_s, allow_weak_assertions)
     _verified_steps = [s for s in execution_report["steps"]
                        if s.get("verification_status") == "verified"]
+    _weak_steps = [s for s in execution_report["steps"]
+                   if s.get("verification_status") == "weak"]
     _not_verified_steps = [s for s in execution_report["steps"]
                            if s.get("verification_status") == "not_verified"]
     execution_report["summary"]["verified_steps"] = len(_verified_steps)
+    execution_report["summary"]["weak_steps"] = len(_weak_steps)
     execution_report["summary"]["not_verified_steps"] = len(_not_verified_steps)
     execution_report["verification_receipt"] = {
         "status": ("verified" if _verified_steps else
-                   ("not_verified" if _not_verified_steps else "not_executed")),
+                   ("weak" if _weak_steps else
+                    ("not_verified" if _not_verified_steps else "not_executed"))),
         "verified_steps": [s.get("name") for s in _verified_steps],
+        "weak_steps": [s.get("name") for s in _weak_steps],
         "not_verified_steps": [s.get("name") for s in _not_verified_steps],
         "effective_assertions": sum(_effective_assertion_count(s) for s in _verified_steps),
-        "note": "not_verified = 真实执行但零有效断言，区别于 skipped/未执行",
+        "note": "not_verified = 真实执行但零有效断言；weak = 仅 status_code 弱断言；二者均不算 verified",
     }
     if (execution_report["final_status"] in ("passed", "passed_with_skips")
-            and _not_verified_steps and not _verified_steps):
+            and not _verified_steps and (_weak_steps or _not_verified_steps)):
         execution_report["final_status"] = "not_verified"
+
+    # Z1/Z2：数据侧取证记账（只在确有内容时输出，老场景报告字节不变）。
+    # unavailable = 声明了 db_asserts 但查不了库/锚定值缺失；unanchored = 仅按期望值匹配。
+    _data_unavailable: list[dict] = []
+    _data_unanchored = 0
+    for _s in execution_report["steps"]:
+        _de = _s.get("data_evidence") or {}
+        for _item in _de.get("unavailable") or []:
+            _data_unavailable.append({"step": _s.get("name"), **_item})
+        _data_unanchored += int(_de.get("unanchored") or 0)
+    if _data_unavailable or _data_unanchored:
+        execution_report["data_evidence"] = {
+            "unavailable": _data_unavailable,
+            "unanchored": _data_unanchored,
+            "note": "DB 取证不可用不计入通过（记 not_verified）；未锚定断言属弱证据",
+        }
 
     execution_report["confidence"] = build_confidence(
         scenario_id, execution_report["steps"],
@@ -939,6 +1090,14 @@ def collect_scenarios(path: str) -> list[str]:
     return sorted(result)
 
 
+def _load_inspection_ids(path: str) -> set[str]:
+    """K5：读取巡检清单中的场景 id 集合（文件不可读时抛 OSError/ValueError）。"""
+    with open(path, encoding="utf-8") as f:
+        payload = json.load(f)
+    return {str(e.get("scenario_id")) for e in (payload.get("entries") or [])
+            if isinstance(e, dict) and e.get("scenario_id")}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="api-scenario-runner engine 模式")
     parser.add_argument("scenario_path", help="单个 scenario yaml 或目录")
@@ -955,6 +1114,24 @@ def main() -> int:
     parser.add_argument("--db-config", help="DB config JSON 文件 (优先级最高)")
     parser.add_argument("--role", default="default", help="角色名 (多角色时多次调用)")
     parser.add_argument("--registry", help="detector api_registry.json 路径（用于计算覆盖率基准）")
+    # N29 逃生口：默认严格（weak 仅 status_code 不算 verified）；显式开启则恢复历史口径
+    parser.add_argument("--allow-weak-assertions", action="store_true",
+                        help="降级逃生口：仅 status_code 的弱断言按 verified 记账（默认严格，不建议长期开启）")
+    # K1：环境受阻归因档（默认开启）。502/503/504 与网关/代理错误页归 environment_unavailable，
+    # 不计入缺陷率；--no-env-blocked-heuristic 恢复旧口径（一律 real_bug）。
+    parser.add_argument("--no-env-blocked-heuristic", action="store_true",
+                        help="K1 关闭开关：不按环境受阻归因 502/503/504 与网关页（恢复旧 real_bug 口径）")
+    # K2：缺陷确认 → 回归用例反哺（默认关闭，需人工确认清单，避免把猜测固化成用例）
+    parser.add_argument("--bug-regression", action="store_true",
+                        help="K2 启用：从已确认 real_bug 生成 bug_derived 回归用例（默认关闭）")
+    parser.add_argument("--confirmed-bugs",
+                        help="K2 人工确认清单 JSON；未提供时只输出候选清单，不生成用例")
+    # K5：巡检清单（默认不传则行为不变）。定时由外部 CI/cron 触发，runner 只按清单收窄执行集合。
+    parser.add_argument("--inspection-manifest",
+                        help="K5 巡检清单 JSON（inspection_manifest.json）；提供时只执行清单内场景")
+    # K6：JSONPath 末级字段深搜兜底（默认只留痕不注入；显式开启才参与渲染）
+    parser.add_argument("--allow-extract-deep-search", action="store_true",
+                        help="K6 开启：提取未命中时按末级字段深搜兜底注入（默认只记录候选，不注入）")
     # N28：增量覆盖率 —— 指定上一轮 coverage_report.json，计算相对基线的接口增量口径
     parser.add_argument("--coverage-baseline",
                         help="N28 增量覆盖率基线：上一轮 coverage_report.json 路径")
@@ -1013,6 +1190,26 @@ def main() -> int:
                         help="微信 D：脚本缺陷>0 时以非 0 退出码阻断（默认仅报告不阻断）")
     parser.add_argument("--no-snapshot", action="store_true",
                         help="pro I 关闭：不保存测试记忆版本快照（默认每次自动存）")
+    # T1：全局请求节流（默认 0/0 关闭，开启会拉长总耗时）
+    parser.add_argument("--min-interval-ms", type=int, default=0,
+                        help="T1：发起请求前的最小间隔毫秒（默认 0 关闭）")
+    parser.add_argument("--jitter-ms", type=int, default=0,
+                        help="T1：在最小间隔上叠加的随机抖动上限毫秒（默认 0）")
+    # T2：同一 output 目录防重叠执行（默认关闭，开启会改变退出码语义）
+    parser.add_argument("--lock-output", action="store_true",
+                        help="T2：对 output 目录加锁，已有活跃运行实例时直接失败")
+    parser.add_argument("--lock-ttl-seconds", type=float, default=86400,
+                        help="T2：output 锁超时回收阈值（秒，默认 24h）")
+    parser.add_argument("--force-lock", action="store_true",
+                        help="T2：强制回收已存在的 output 锁（逃生口）")
+    # Z4：执行前静态自检（默认开启只告警，--strict-preflight 才阻断）
+    parser.add_argument("--no-preflight-lint", dest="preflight_lint", action="store_false",
+                        default=True, help="Z4 关闭：执行前静态自检（重名/ctx 引用/anchor/明文凭证）")
+    parser.add_argument("--strict-preflight", action="store_true",
+                        help="Z4：自检发现阻断级问题（引用断链/明文凭证）时以 3 退出")
+    # D3：值来源留痕（默认不输出，避免改变既有报告字节）
+    parser.add_argument("--data-provenance", action="store_true",
+                        help="D3：在 step 报告中输出 data_provenance（猜测值不参与通过证据）")
     args = parser.parse_args()
 
     # P1-11：高危环境硬门禁 —— base_url 命中生产环境标识时默认拒绝执行。
@@ -1026,6 +1223,12 @@ def main() -> int:
     if _env_warnings:
         for w in _env_warnings:
             log.warning("  --allow-unsafe-env 放行环境告警: %s", w)
+
+    # T1：全局请求节流（默认 0/0 关闭 → 完全不改变既有行为）
+    _throttle = configure_throttle(args.min_interval_ms, args.jitter_ms)
+    if _throttle.enabled:
+        log.info("T1 请求节流：min_interval=%sms jitter=%sms（等待不计入 step duration）",
+                 args.min_interval_ms, args.jitter_ms)
 
     db_config: dict | None = None
     if args.db_config:
@@ -1045,6 +1248,17 @@ def main() -> int:
     if not scenario_files:
         log.error("未找到 yaml 文件: %s", args.scenario_path)
         return 2
+
+    # K5：巡检清单收窄执行集合。显式提供但不可读 → 视为输入结构问题（rc=3），
+    # 不得静默退化为全量执行，避免 CI 里"以为在巡检、其实跑了全量"。
+    inspection_ids: set[str] | None = None
+    if args.inspection_manifest:
+        try:
+            inspection_ids = _load_inspection_ids(args.inspection_manifest)
+        except (OSError, ValueError) as exc:
+            log.error("读取巡检清单失败 %s: %s", args.inspection_manifest, exc)
+            return 3
+        log.info("K5 巡检清单：%d 个场景（%s）", len(inspection_ids), args.inspection_manifest)
 
     # 微信 C：只重跑失败子集。读取上一轮 execution_report 的失败场景 id，
     # 仅保留 scenario_id 命中的 yaml；未提供该参数时行为完全不变。
@@ -1087,6 +1301,18 @@ def main() -> int:
 
     os.makedirs(args.output, exist_ok=True)
 
+    # T2：同一 output 目录防重叠执行（默认关闭）。已被活跃实例占用时直接失败，
+    # 避免两个实例交叉覆盖 execution_report / scenario_*_report 使自洽校验失去意义。
+    output_lock: OutputLock | None = None
+    if args.lock_output:
+        try:
+            output_lock = OutputLock(args.output, ttl_seconds=args.lock_ttl_seconds)
+            output_lock.acquire(force=args.force_lock)
+            log.info("T2 output 锁已获取: %s", output_lock.path)
+        except OutputLockError as exc:
+            log.error("  output 目录已被占用，拒绝并发执行：%s", exc)
+            return 4
+
     audit_path = os.path.join(args.output, "execution_audit.json")
     audit = {
         "audit_started_at": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -1095,6 +1321,11 @@ def main() -> int:
         "evidence_distribution_total": {},
         "schema_validation": [],
     }
+    if inspection_ids is not None:
+        audit["inspection_manifest"] = {
+            "path": args.inspection_manifest,
+            "scenarios": len(inspection_ids),
+        }
 
     all_reports: list[dict] = []
     final_exit_code = 0
@@ -1110,6 +1341,10 @@ def main() -> int:
             log.warning("读取 hermetic 桩响应失败 %s: %s", args.hermetic_stubs, exc)
     hermetic_results: list[dict] = []
     hermetic_failed = False
+
+    # Z4：执行前静态自检结果（只读 lint，默认只告警）
+    preflight_results: list[dict] = []
+    preflight_failed = False
 
     # N2：失败治理状态机。--state-path 显式提供才启用隔离（可插拔，默认不干预主干）。
     tracker = FailureTracker(state_path=args.state_path)
@@ -1158,6 +1393,12 @@ def main() -> int:
             final_exit_code = 3
             continue
 
+        # K5：巡检清单之外（或已停用）的场景不执行
+        if inspection_ids is not None and str(scenario.get("scenario_id")) not in inspection_ids:
+            audit.setdefault("inspection_skipped", []).append(
+                scenario.get("scenario_id") or sf)
+            continue
+
         # N23：分类元数据精细筛选（select_cases 按组合筛选，同库切 smoke/regression/变更集）
         sel_tags = [t.strip() for t in args.select_tags.split(",") if t.strip()] if args.select_tags else None
         sel_result = select_cases([scenario], env=args.select_env, suite=args.select_suite,
@@ -1195,6 +1436,17 @@ def main() -> int:
 
         role_name = scenario.get("roles", [{}])[0].get("name", args.role) if scenario.get("roles") else args.role
 
+        # Z4：执行前静态自检 —— 把重名/ctx 断链/缺 anchor/明文凭证提前暴露。
+        # 只读检查，不替代运行期 needs_input / dependency_unresolved 门控。
+        if args.preflight_lint:
+            _lint = lint_scenario(scenario)
+            preflight_results.append({"file": sf, **_lint})
+            for _f in _lint["findings"]:
+                _emit = log.error if _f["severity"] == "error" else log.warning
+                _emit("  Z4 lint [%s] %s: %s", _f["code"], _f["step"] or "-", _f["detail"])
+            if _lint["counts"].get("error"):
+                preflight_failed = True
+
         # N20：先桩后真 —— 结构自检未通过的场景不实连，避免"用例结构错"被误判为业务缺陷
         if args.hermetic_check:
             hm = hermetic_validate(scenario, stub_responses=hermetic_stubs)
@@ -1212,7 +1464,11 @@ def main() -> int:
                               db_config=db_config, role_name=role_name,
                               state_path=args.state_path, tracker=tracker,
                               dry_run=args.dry_run,
-                              allow_incomplete=args.allow_incomplete)
+                              allow_incomplete=args.allow_incomplete,
+                              allow_weak_assertions=args.allow_weak_assertions,
+                              env_blocked_heuristic=not args.no_env_blocked_heuristic,
+                              allow_extract_deep_search=args.allow_extract_deep_search,
+                              data_provenance=args.data_provenance)
         all_reports.append(report)
 
         for ek, cnt in report.get("evidence_distribution", {}).items():
@@ -1251,6 +1507,33 @@ def main() -> int:
         "passed": not hermetic_failed,
         "results": hermetic_results,
     }
+    # Z4：静态自检结果落独立审计文件；默认只告警，--strict-preflight 才回 3
+    if args.preflight_lint:
+        _pf = aggregate(preflight_results)
+        audit["preflight_lint"] = {
+            "enabled": True,
+            "strict": bool(args.strict_preflight),
+            "counts": _pf["counts"],
+        }
+        try:
+            _save_json({
+                "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                "strict": bool(args.strict_preflight),
+                "counts": _pf["counts"],
+                "findings": _pf["findings"],
+                "scenarios": preflight_results,
+            }, os.path.join(args.output, "preflight_lint.json"))
+        except OSError as exc:
+            log.warning("preflight_lint.json 写入失败（不阻断）: %s", exc)
+        log.info("Z4 静态自检：error=%d warning=%d（详见 preflight_lint.json）",
+                 _pf["counts"].get("error", 0), _pf["counts"].get("warning", 0))
+    if preflight_failed and args.strict_preflight:
+        log.error("Z4 strict-preflight: 静态自检存在阻断级问题，退出码 3")
+        final_exit_code = 3
+    if _throttle.enabled:
+        audit["throttle"] = {"min_interval_ms": args.min_interval_ms,
+                             "jitter_ms": args.jitter_ms,
+                             "note": "等待不计入 step retry.total_ms，单独记 throttle_wait_ms"}
     audit["final_exit_code"] = final_exit_code
     # N27：审计报告同样给出结论可信度三问（是否真实执行 / 验证了什么 / 可否复核）
     audit["confidence"] = summarize_confidence(all_reports)
@@ -1329,6 +1612,15 @@ def main() -> int:
         "tool_version": _skill_version(),
         "git_head": _git_head(),
     }
+    # A4：运行时控制层规则的消费入口（只读加载；无文件/损坏时静默跳过）
+    business_knowledge: dict | None = None
+    if _bk_path:
+        try:
+            with open(_bk_path, encoding="utf-8") as f:
+                _bk_raw = json.load(f)
+            business_knowledge = _bk_raw if isinstance(_bk_raw, dict) else None
+        except (OSError, ValueError) as exc:
+            log.warning("business_knowledge 读取失败（运行时规则跳过）: %s", exc)
 
     execution_report = {
         # P1-13：稳定 run_id 用于趋势聚合去重（固定名 + 时间戳副本是同一轮）
@@ -1400,6 +1692,26 @@ def main() -> int:
             for r in all_reports
         ],
     }
+    # A4：运行时控制层规则消费（仅提醒，不自动断言；无命中条目时不输出该键）
+    _runtime_rules = collect_runtime_knowledge(business_knowledge, all_reports)
+    if _runtime_rules:
+        execution_report["business_knowledge_runtime"] = _runtime_rules
+    # M2：flow 模式未解析入参留证（仅当存在被阻断步骤时输出，默认路径产物不变）
+    _unresolved_links = collect_unresolved_links(all_reports)
+    if _unresolved_links:
+        execution_report["unresolved_links"] = _unresolved_links
+    # K4：一次性变更探针单独记账（仅在存在探针时输出，默认路径产物不变）。
+    _ephemeral_reports = [r for r in all_reports if r.get("ephemeral")]
+    if _ephemeral_reports:
+        execution_report["ephemeral_probes"] = {
+            "enabled": True,
+            "total": len(_ephemeral_reports),
+            "caught_scenarios": [r.get("scenario_id") for r in _ephemeral_reports
+                                 if r.get("final_status") == "defect_found"],
+            "discarded_scenarios": [r.get("scenario_id") for r in _ephemeral_reports
+                                    if r.get("final_status") != "defect_found"],
+            "note": "探针用完即弃：不计入覆盖率分子/分母；命中缺陷可经 K2 人工确认后沉淀",
+        }
     # N20：仅在启用 hermetic 预检时输出（未启用不虚标能力）
     if args.hermetic_check:
         execution_report["hermetic"] = {
@@ -1555,10 +1867,16 @@ def main() -> int:
     # 微信 A：生成覆盖率与执行通过率分开记账。generated = 有 step 引用（原口径）；
     # passed = 该接口所有 step 均通过（无失败 step）。二者分母同为 registry 总数。
     passed_apis: set[str] = set()
+    # N29：仅弱断言（status_code）/无断言的步虽然执行成功，但不算"验证通过"，
+    # 单独记为 unverified，避免 passed_coverage 把弱断言渲染成已验证覆盖。
+    unverified_apis: set[str] = set()
     failed_apis: set[str] = set()
     excluded_quarantined: list[str] = []
     for r in all_reports:
         for s in r.get("steps", []):
+            # K4：一次性 diff 探针不计入覆盖率（单独记账，用完即弃）
+            if s.get("ephemeral"):
+                continue
             api_id = s.get("api_id") or s.get("_api_id") or ""
             if not api_id:
                 continue
@@ -1597,8 +1915,13 @@ def main() -> int:
             # 其他状态（skipped/error/blocked/not_run/not_verified）不计入通过，
             # 避免把"未执行/未验证"误算为"已通过"导致 passed coverage 虚高。
             _st = s.get("status")
+            _vs = s.get("verification_status") or "verified"
             if _st in ("passed", "SELF_HEALED"):
-                passed_apis.add(target)
+                if _vs == "verified":
+                    passed_apis.add(target)
+                else:
+                    # 弱断言/零有效断言：执行成功但未验证，不进 passed_coverage
+                    unverified_apis.add(target)
             elif _st in ("failed", "failed_inference_assertion"):
                 failed_apis.add(target)
             # else: skipped/error/blocked/not_run → 不计入 passed 也不计入 failed，
@@ -1606,7 +1929,10 @@ def main() -> int:
     # passed 必须 ⊆ covered（隔离/未命中 registry 的接口不计入通过覆盖）
     passed_apis &= covered_apis
     failed_apis &= covered_apis
+    unverified_apis &= covered_apis
     passed_apis -= failed_apis
+    unverified_apis -= failed_apis
+    unverified_apis -= passed_apis
 
     # N28：增量覆盖率（相对基线 diff）。分母 = registry 中基线未覆盖的接口数，
     # 分子 = 本轮新增覆盖接口数，呼应"变更回归优先"，不改全量覆盖率口径。
@@ -1679,7 +2005,15 @@ def main() -> int:
         "passed_coverage": {
             "passed_apis": len(passed_apis),
             "coverage_rate": round(len(passed_apis) / max(total_in_registry, 1), 4),
-            "definition": "该接口所有 step 均通过（无 failed/failed_inference_assertion）",
+            "definition": "该接口所有通过 step 均为 verified 断言（弱断言/零有效断言不计入）",
+        },
+        # N29：执行成功但只有弱断言（status_code）或无断言的接口，单独记账
+        "unverified_coverage": {
+            "unverified_apis": len(unverified_apis),
+            "coverage_rate": round(len(unverified_apis) / max(total_in_registry, 1), 4),
+            "covered_api_ids": sorted(unverified_apis),
+            "definition": "step 执行成功但 verification_status 为 weak/not_verified，"
+                          "不计入 passed_coverage",
         },
         # B1：显式未覆盖端点清单（registry − passed，即未生成 + 生成但失败）
         "uncovered_api_ids": uncovered_api_ids,
@@ -1701,7 +2035,9 @@ def main() -> int:
             "denominator": "api_registry.json 的 interfaces 总数；无 registry 时为 0，覆盖率计 0",
             "quarantined": "N2 隔离接口从分子剔除，分母不变",
             "window": "单次运行，不跨运行累积",
-            "generated_vs_passed": "generated_coverage 只要求生成，passed_coverage 要求执行通过",
+            "generated_vs_passed": "generated_coverage 只要求生成，passed_coverage 要求执行通过"
+                                   "且 step 断言强度为 verified（N29：仅 status_code 的 weak 与零断言"
+                                   "的 not_verified 记入 unverified_coverage，不计入 passed_coverage）",
             "uncovered": "uncovered_api_ids = registry − passed（= 未生成 ∪ 生成但失败）；"
                          "uncovered_reason 中 not_generated 与 generated_but_failed 互斥且构成全集",
         },
@@ -1737,6 +2073,25 @@ def main() -> int:
         except Exception as exc:  # 非阻断
             log.warning("diagnose 生成失败（不阻断）: %s", exc)
 
+    # K2：缺陷确认 → 回归用例反哺（默认关闭）。仅当 --bug-regression 显式开启时执行；
+    # 未提供 --confirmed-bugs 时只输出候选清单，不生成用例。任何异常不阻断主流程。
+    if args.bug_regression:
+        try:
+            import subprocess
+            bug_out = os.path.join(args.output, "bug_regression")
+            bug_cmd = [sys.executable,
+                       os.path.join(os.path.dirname(os.path.abspath(__file__)), "bug_regression.py"),
+                       "--execution-report", os.path.join(args.output, "execution_report.json"),
+                       "--report-dir", args.output,
+                       "--output", bug_out]
+            if args.scenario_path:
+                bug_cmd += ["--scenario-dir", args.scenario_path]
+            if args.confirmed_bugs:
+                bug_cmd += ["--confirmed-bugs", args.confirmed_bugs]
+            subprocess.run(bug_cmd, check=False, timeout=120)
+        except Exception as exc:  # 非阻断
+            log.warning("bug_regression 生成失败（不阻断）: %s", exc)
+
     # pro I：测试记忆版本快照（默认开启，失败无感）。记录本轮配置指纹 + 结果摘要，
     # 便于回溯与对比上次成功运行。--no-snapshot 关闭。
     if not args.no_snapshot:
@@ -1771,6 +2126,9 @@ def main() -> int:
     if pass_gate_blocked and final_exit_code == 0:
         log.error("strict-pass-gate: 存在脚本缺陷，按门禁阻断（退出码 1）")
         final_exit_code = 1
+    # T2：释放 output 锁（异常退出时由 TTL 回收）
+    if output_lock is not None:
+        output_lock.release()
     return final_exit_code
 
 

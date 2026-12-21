@@ -6,6 +6,7 @@
 - 构建 ODG（Operational Dependency Graph）调用图
 - 变更驱动（`--git-diff`）识别 breaking / 波及范围
 - 前端调用链（axios/fetch）交叉验证
+- 可选：GitHub PR 安全工作区准备 + 变更测试范围报告（Mode A/B，P0/P1/P2 分级）
 - 输出 `enriched_registry.json`、`odg.json`、`change_context.json`
 
 ## 用法
@@ -15,6 +16,7 @@ python scripts/analyzer.py \
     --output ./out/analyzer \
     [--pipeline-mode change_driven|full] \
     [--git-diff main...feature/x] \
+    [--change-context ./out/analyzer/change_context.json] \
     [--repo-path F:\git\my-backend]
 ```
 
@@ -24,7 +26,21 @@ python scripts/analyzer.py \
 | `--registry` | detector 产物 `api_registry.json`（必填） |
 | `--pipeline-mode` | `change_driven`（读 git diff）/ `full`（全量拓扑） |
 | `--git-diff` | 变更范围，如 `main...feature/x` |
+| `--change-context` | 已有的 `change_context.json`（structured 模式，schema 须与本 skill 产出一致） |
 | `--repo-path` | 后端仓库路径（用于定位变更文件） |
+
+### GitHub PR / 变更测试范围报告
+```bash
+# 1) PR URL → 安全 detached worktree（只做 fetch + worktree add，不切用户分支）
+python scripts/prepare_pr_workspace.py --pr-url https://github.com/owner/repo/pull/123
+
+# 2) 用返回的 range 跑影响分析
+python scripts/analyzer.py --registry ./out/detector/api_registry.json \
+    --output ./out/analyzer --pipeline-mode change_driven \
+    --git-diff "<merge_base>...<head_sha>" --repo-path "<workspace>"
+```
+报告写法见 [references/report-template.md](references/report-template.md) 与 [references/impact-and-test-guide.md](references/impact-and-test-guide.md)。
+
 
 ## 依赖
 运行时依赖：`PyYAML`（经根 `bootstrap.py` 统一校验）。

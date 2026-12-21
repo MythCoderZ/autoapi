@@ -157,6 +157,7 @@ api-scenario-runner/
 │   └── evidence-contract-audit.md
 ├── scripts/
 │   ├── engine_runner.py                  ← engine 模式（Python requests）执行引擎
+│   ├── verify_artifacts.py               ← 产出物内容真实性门禁（降级/空断言/引用行号/必备字段/报告自洽/规则追溯）
 │   └── schema_validator.py               ← scenario yaml JSON Schema 硬校验
 └── examples/
     └── sample_execution_report.json

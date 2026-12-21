@@ -1,7 +1,8 @@
 """P0-2 修复测试: 直接调用 orchestrator 真实函数验证门禁与空场景语义。
 
 覆盖:
-  - `_write_gate_decision` 对 defect_found / not_verified / failed 产出 blocked
+  - `_write_gate_decision` 对 defect_found / failed / real_bug 产出 blocked
+  - not_verified 属报告质量，只进 advisories，不阻断主流程
   - 门禁 blocked 会参与最终退出码（main 判据）
   - 空场景默认阻断，仅在显式 allow_empty 时放行
 """
@@ -35,13 +36,25 @@ def _write_execution_report(directory: Path, scenarios: list[dict], **extra) -> 
 class TestGateDecision:
     """P0-2.1: 场景结论 → gate_decision。"""
 
-    @pytest.mark.parametrize("status", ["defect_found", "not_verified", "failed", "real_bug"])
+    @pytest.mark.parametrize("status", ["defect_found", "failed", "real_bug"])
     def test_bad_scenario_status_blocks(self, tmp_path: Path, status: str):
         _write_execution_report(tmp_path, [{"scenario_id": "s1", "status": status}])
         gate = _orchestrator()._write_gate_decision(
             tmp_path, "full", {"runner": True}, tmp_path, {})
         assert gate["decision"] == "blocked", f"status={status} 应阻断"
         assert any(status in b for b in gate["blockers"])
+
+    def test_not_verified_is_advisory(self, tmp_path: Path):
+        """报告质量不阻断主流程：not_verified 只记录在 advisories。"""
+        _write_execution_report(
+            tmp_path, [{"scenario_id": "s1", "status": "not_verified"}],
+            not_verified_scenarios=1)
+        gate = _orchestrator()._write_gate_decision(
+            tmp_path, "full", {"runner": True}, tmp_path, {})
+        assert gate["decision"] == "passed"
+        assert gate["blockers"] == []
+        assert "scenario_status:not_verified" in gate["advisories"]
+        assert "not_verified_scenarios:1" in gate["advisories"]
 
     def test_passed_allows(self, tmp_path: Path):
         _write_execution_report(tmp_path, [{"scenario_id": "s1", "status": "passed"}])
@@ -63,7 +76,8 @@ class TestGateDecision:
             tmp_path, "full", {"runner": True}, tmp_path, {})
         assert gate["decision"] == "blocked"
         assert "defect_scenarios:2" in gate["blockers"]
-        assert "not_verified_scenarios:1" in gate["blockers"]
+        # 报告质量只告警：not_verified 不影响阻断，但必须被记录
+        assert "not_verified_scenarios:1" in gate["advisories"]
 
 
 class TestEmptyScenarioDirs:

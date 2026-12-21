@@ -140,6 +140,7 @@ DB 写操作后自动追加 db_asserts（INSERT→exists, UPDATE→eq, DELETE→
 | R12 | 负向场景自动注入 | ❌ → api-negative-scenario-modeler |
 | R13 | 调用图传递影响回归链路 | ❌ → api-negative-scenario-modeler |
 | R14 | Evidence Contract 继承 | ✅ 本 Skill |
+| R15 | 隐式约束修正删除后 DB 断言（逻辑删除表应为「行仍在、标记置位」，默认开启，`--no-implicit-rules` 关闭） | ✅ 本 Skill |
 
 ## 模块索引
 

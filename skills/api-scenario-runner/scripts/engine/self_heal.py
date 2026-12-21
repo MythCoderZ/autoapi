@@ -207,26 +207,32 @@ def execute_step_with_self_heal(step: dict, base_url: str, vars_pool: VariablesP
                                 evidence_kind: str = "fact", phase: str = "steps",
                                 failed_producers: set[str] | None = None,
                                 execute_fn: Callable | None = None,
-                                scenario: dict | None = None) -> dict:
+                                scenario: dict | None = None,
+                                env_blocked_heuristic: bool = True,
+                                allow_extract_deep_search: bool = False) -> dict:
     """阶段3 入口：包装 execute_step，失败时按 self_heal 配置重试。
 
     execute_fn 供测试注入（默认 execute_step），便于单测验证自愈逻辑而不发真实请求。
     scenario 用于 reseed_data 重放 setup.db_cleanup_before / prep 链路。
+    env_blocked_heuristic 透传 K1 环境受阻归因开关（仅关闭时才显式传参，保持旧调用签名）。
     """
     # scenario 级默认 + step 级覆盖（与 codegen 侧 translate_self_heal 同口径）
     sh = {**((scenario or {}).get("self_heal") or {}), **(step.get("self_heal") or {})}
     execute_fn = execute_fn or execute_step
+    _env_kw = {} if env_blocked_heuristic else {"env_blocked_heuristic": False}
+    if allow_extract_deep_search:
+        _env_kw["allow_extract_deep_search"] = True
 
     if not sh:
         # 未声明自愈：走原逻辑，零侵入
         return execute_fn(step, base_url, vars_pool, auth_handler, db_helper,
-                          evidence_kind, phase, failed_producers)
+                          evidence_kind, phase, failed_producers, **_env_kw)
 
     # 负向/推断步骤不参与自愈：其失败是「服务端未按预期拒绝非法输入」，
     # 属真实缺陷，重试会掩盖 N 系列断言的正确性。
     if evidence_kind == "inference":
         return execute_fn(step, base_url, vars_pool, auth_handler, db_helper,
-                          evidence_kind, phase, failed_producers)
+                          evidence_kind, phase, failed_producers, **_env_kw)
 
     max_retries = max(0, int(sh.get("max_retries", 2)))
     retry_codes = list(sh.get("retry_status_codes") or DEFAULT_RETRY_CODES)
@@ -234,7 +240,7 @@ def execute_step_with_self_heal(step: dict, base_url: str, vars_pool: VariablesP
     actions = list(sh.get("on_failure_actions") or DEFAULT_ACTIONS)
 
     report = execute_fn(step, base_url, vars_pool, auth_handler, db_helper,
-                        evidence_kind, phase, failed_producers)
+                        evidence_kind, phase, failed_producers, **_env_kw)
 
     attempted = False
     prev_signature = None

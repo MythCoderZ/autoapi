@@ -224,6 +224,37 @@ def _inject_request_layer_neg_rules(intf: dict) -> list[dict]:
     return injected
 
 
+def _inject_blank_variant_neg_rules(intf: dict) -> list[dict]:
+    """Z3：@NotBlank/@NotEmpty 字段传「空串 / 空白串」（字段存在 ≠ 字段缺失）。
+
+    与 N1_001（字段缺失）分开编号与计数，避免同一规则重复计入负向覆盖；
+    仅 @NotNull（允许空串）的字段不生成，否则会产生系统性假失败。
+    """
+    request = intf.get("request") or {}
+    fields = [bf for bf in (request.get("body_fields") or [])
+              if isinstance(bf, dict) and bf.get("blank_constraint")]
+    targets: list[dict] = []
+    for bf in fields:
+        fname = bf.get("json_name") or bf.get("name")
+        if fname:
+            targets.append({"field": fname, "constraint": bf.get("blank_constraint")})
+    if not targets:
+        return []
+    rules: list[dict] = []
+    for variant, value, label in (("empty", "", "空串"), ("whitespace", " ", "空白串")):
+        rules.append({
+            "rule": "N1_004",
+            "variant": variant,
+            "description": f"必填字段传{label}（字段存在但值为{label}）",
+            "expected_status": 400,
+            "evidence_kind": "inference",
+            "auto_injected": True,
+            "blank_fields": targets,
+            "blank_value": value,
+        })
+    return rules
+
+
 def _is_rule_applicable(intf: dict, nr: dict, registry: dict | None = None) -> bool:
     """P0-5: 检查负向规则是否适用于当前接口，避免无效负向断言。"""
     rule = nr.get("rule", "")
@@ -262,6 +293,10 @@ def _is_rule_applicable(intf: dict, nr: dict, registry: dict | None = None) -> b
     # 若全部 query 参数都有 defaultValue/required=false，缺失不会被拒绝（假失败）。
     if rule == "N1_003" and not _truly_required(query_params):
         return False
+    # Z3：N1_004 空串/空白串变体 —— 必须有 body 且存在 @NotBlank/@NotEmpty 字段
+    if rule == "N1_004":
+        if not has_body or not nr.get("blank_fields"):
+            return False
     # P2-2: N2 鉴权类规则 —— 公开接口（auth_required=False）无法拒绝 → 不适用。
     # 用 _is_auth_rule 显式判定（回退 N2 前缀），避免子规则号变动时门控失效。
     if _is_auth_rule(nr) and not is_auth:
@@ -322,14 +357,18 @@ def _build_interface_negative_scenario(intf: dict, registry: dict) -> dict | Non
     negs.extend(_inject_exception_neg_rules(intf))
     # pro H：请求层基础规范负向规则（N9 Content-Type / N10 必选头），仅补 N1~N8 未覆盖项
     negs.extend(_inject_request_layer_neg_rules(intf))
+    # Z3：「空串 ≠ 不传字段」—— @NotBlank/@NotEmpty 字段的独立拒绝分支
+    negs.extend(_inject_blank_variant_neg_rules(intf))
     # P0-5: 过滤不适用于当前接口的负向规则
     negs = [nr for nr in negs if _is_rule_applicable(intf, nr, registry)]
     # N8_001 必须带 method_override 才有意义（analyzer 无法找到未注册方法时会置空）
     negs = [nr for nr in negs if nr.get("rule") != "N8_001" or nr.get("method_override")]
-    # 同规则去重，避免 N7_EXC_* 重复膨胀 step 数
+    # 同规则去重，避免 N7_EXC_* 重复膨胀 step 数；带 variant 的规则（Z3：N1_004
+    # 空串/空白串）按 rule+variant 分开计数，不互相覆盖。
     deduped: dict[str, dict] = {}
     for nr in negs:
-        deduped.setdefault(nr.get("rule", ""), nr)
+        key = f"{nr.get('rule', '')}|{nr.get('variant', '')}"
+        deduped.setdefault(key, nr)
     negs = list(deduped.values())
     if not negs:
         return None
@@ -674,6 +713,8 @@ def _build_negative_step(intf: dict, nr: dict, idx: int, registry: dict) -> dict
     has_auth_rule = _is_auth_rule(nr)
     has_body_rule = nr.get("rule", "") in ("N3_001", "N3_002", "N7_001", "N9_001")
     missing_body_rule = nr.get("rule", "") in ("N1_001", "N3_003", "N7_002")
+    # Z3：N1_004 —— 字段存在但值为空串/空白串（与"缺失字段"分开构造）
+    blank_rule = nr.get("rule") == "N1_004"
     # N8_001 方法不支持：请求体形态无关，保持最小 body 即可
     method_override_rule = nr.get("rule") == "N8_001"
 
@@ -682,7 +723,15 @@ def _build_negative_step(intf: dict, nr: dict, idx: int, registry: dict) -> dict
 
     # P2-3: GET/DELETE 不生成 body
     if body_allowed:
-        if has_body_rule:
+        if blank_rule:
+            # Z3：字段照常出现，仅把值置为空串/空白串，命中"存在但空白"的拒绝分支
+            blank_body: dict = {}
+            for tgt in nr.get("blank_fields") or []:
+                fname = tgt.get("field") if isinstance(tgt, dict) else str(tgt)
+                if fname:
+                    blank_body[fname] = nr.get("blank_value", "")
+            step["request"]["body"] = blank_body
+        elif has_body_rule:
             if nr.get("rule") == "N3_002":
                 step["request"]["body"] = "{invalid json"
             elif nr.get("rule") == "N7_001":

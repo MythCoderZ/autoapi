@@ -597,6 +597,8 @@ def build_flow_scenario(chain: dict, step_interfaces: list[dict], registry: dict
                 "status": b.get("status"),
                 "reason": b.get("reason"),
                 "evidence": b.get("evidence") or [],
+                # V2：候选来源留档（仅待确认项、且存在备选时输出，其余与现状一致）
+                **({"alternatives": b["alternatives"]} if b.get("alternatives") else {}),
             })
         if clean_bindings:
             step["param_bindings"] = clean_bindings
@@ -817,7 +819,16 @@ def build_flow_scenario(chain: dict, step_interfaces: list[dict], registry: dict
         "need_review": sum(1 for b in all_bindings if b.get("status") == "need_review"),
         "user_input_required": sum(1 for b in all_bindings
                                    if b.get("status") == "user_input_required"),
+        # V1 值指纹：本链有多少绑定来自上游响应值反查（证据可核对）
+        "value_fingerprint": sum(
+            1 for b in all_bindings
+            if any(str(e).startswith("sample_response:") for e in b.get("evidence") or [])),
     }
+    # V2：待确认绑定中带候选来源的数量（无候选时不输出该键，保持默认产物不变）
+    _alt_count = sum(1 for b in all_bindings
+                     if b.get("status") == "need_review" and b.get("alternatives"))
+    if _alt_count:
+        summary["need_review_with_alternatives"] = _alt_count
     remaining_unresolved = [u for u in inference.get("unresolved") or []
                             if str(u.get("key")) not in resolved_keys]
     plan_entry = {

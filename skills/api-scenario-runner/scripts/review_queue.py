@@ -7,12 +7,15 @@
 - 未确认业务知识条目（business_knowledge.json entries 缺 by/confirmed_by）
 - 低置信诊断假设（diagnosis_report.json hypotheses.confidence < 阈值）
 - flaky_watch / quarantined 失败簇（execution_report.failure_trend）
+- 生成数据取值待确认（场景/报告 step.data_provenance[need_review]）
+- 生成数据缺失待补充（execution_report.unresolved_links，needs_input 门禁回执）
 
 输出: review_queue.json + review_queue.md
 
 用法:
     python review_queue.py [--execution-report <r.json>] [--failure-state <s.json>] \
         [--diagnosis-report <d.json>] [--business-knowledge <k.json>] \
+        [--scenarios-dir <dir>] \
         [--output <dir>] [--low-confidence 0.6] [--no-markdown]
 """
 from __future__ import annotations
@@ -24,6 +27,8 @@ import os
 import sys
 from datetime import datetime, timezone
 from typing import Any
+
+import yaml
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s  %(message)s")
 log = logging.getLogger("review_queue")
@@ -37,6 +42,8 @@ _TYPE_LABEL = {
     "flow_chain_candidate": "业务流程候选链待确认",
     "flow_binding_pending": "流程参数绑定待确认",
     "flow_data_required": "流程深层数据待提供",
+    "data_value_pending": "生成数据取值待确认",
+    "data_input_required": "生成数据缺失待补充",
 }
 
 
@@ -50,6 +57,68 @@ def _load(path: str | None) -> dict | None:
     except (OSError, ValueError) as exc:
         log.warning("读取失败 %s: %s", path, exc)
         return None
+
+
+def _load_scenarios(root: str | None) -> list[dict]:
+    """读取场景目录（yaml/json，递归）。场景文件是默认产物，取其中的 need_review 留痕。"""
+    if not root or not os.path.isdir(root):
+        return []
+    scenarios: list[dict] = []
+    for dirpath, _dirs, names in os.walk(root):
+        for name in sorted(names):
+            if not name.endswith((".yaml", ".yml", ".json")):
+                continue
+            path = os.path.join(dirpath, name)
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f) if name.endswith(".json") else yaml.safe_load(f)
+            except (OSError, ValueError, yaml.YAMLError) as exc:
+                log.warning("场景读取失败 %s: %s", path, exc)
+                continue
+            if isinstance(data, dict):
+                data.setdefault("scenario_id", os.path.splitext(name)[0])
+                scenarios.append(data)
+    return scenarios
+
+
+def _iter_need_review(execution: dict | None,
+                      scenarios: list[dict] | None) -> list[tuple[str, str, dict]]:
+    """收集"取值证据不足"的字段（D1/D4）。
+
+    场景文件默认带 data_provenance，执行报告仅在 --data-provenance 时带；
+    两处都读并按 (场景, 步骤, 字段, 来源) 去重，避免重复入队。
+    """
+    blocks: list[tuple[str, str, dict]] = []
+    for sc in (execution or {}).get("scenarios") or []:
+        if not isinstance(sc, dict):
+            continue
+        sid = sc.get("scenario_id") or "-"
+        for st in sc.get("steps") or []:
+            if isinstance(st, dict):
+                blocks.extend((sid, st.get("name") or "-", p)
+                              for p in st.get("data_provenance") or [])
+    for st in (execution or {}).get("steps") or []:
+        if isinstance(st, dict):
+            blocks.extend(("-", st.get("name") or "-", p)
+                          for p in st.get("data_provenance") or [])
+    for sc in scenarios or []:
+        sid = sc.get("scenario_id") or "-"
+        for st in sc.get("steps") or []:
+            if isinstance(st, dict):
+                blocks.extend((sid, st.get("name") or "-", p)
+                              for p in st.get("data_provenance") or [])
+
+    seen: set[tuple] = set()
+    result: list[tuple[str, str, dict]] = []
+    for sid, step_name, prov in blocks:
+        if not isinstance(prov, dict) or not prov.get("need_review"):
+            continue
+        key = (sid, step_name, prov.get("field"), prov.get("source"))
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append((sid, step_name, prov))
+    return result
 
 
 def _add(items: list[dict], type_: str, ref: str, evidence: str,
@@ -66,7 +135,8 @@ def _add(items: list[dict], type_: str, ref: str, evidence: str,
 
 def collect(execution: dict | None, state: dict | None,
             diagnosis: dict | None, business_knowledge: dict | None,
-            low_confidence: float, flow_plan: dict | None = None) -> list[dict]:
+            low_confidence: float, flow_plan: dict | None = None,
+            scenarios: list[dict] | None = None) -> list[dict]:
     items: list[dict] = []
 
     # 1) draft 已知问题：需人工决定 publish 还是关闭
@@ -128,18 +198,55 @@ def collect(execution: dict | None, state: dict | None,
             for b in step.get("param_bindings") or []:
                 if b.get("status") != "need_review":
                     continue
+                # V2：候选来源清单随待确认项一起展示，人工改选不必反查 registry
+                alternatives = [
+                    f"{a.get('api_id')}@{a.get('field')}（{a.get('rule')}）"
+                    for a in b.get("alternatives") or []
+                    if isinstance(a, dict)
+                ]
                 _add(items, "flow_binding_pending",
                      step.get("api_id") or "-",
-                     f"{b.get('target_key')}: {b.get('reason') or '待确认'}",
+                     f"{b.get('target_key')}: {b.get('reason') or '待确认'}"
+                     + (f"；备选来源: {' / '.join(alternatives)}" if alternatives else ""),
                      "人工确认参数来源后写入 flow_relations / flow_data，或改 flow_chains",
                      scenario_id=chain.get("scenario_id"),
-                     target_key=b.get("target_key"))
+                     target_key=b.get("target_key"),
+                     **({"alternatives": b["alternatives"]} if alternatives else {}))
     for u in (flow_plan or {}).get("user_input_required") or []:
         _add(items, "flow_data_required", u.get("key") or "-",
              u.get("question") or "",
              "在 flow_data.yaml 的 values 中补充后重跑",
              api_id=u.get("api_id"), target_key=u.get("target_key"),
              blocking=u.get("blocking"))
+
+    # 7) 生成数据取值待确认（D1/D4）：源码/业务证据不足的值必须人工收口，
+    # 否则"猜出来的值"会一路走到 passed，与"每个值都能回答为什么"相违背。
+    for sid, step_name, prov in _iter_need_review(execution, scenarios):
+        _add(items, "data_value_pending", f"{sid}/{step_name}",
+             f"字段 {prov.get('field') or '-'} 取值来源 {prov.get('source') or '-'}，"
+             "缺失可判定证据（need_review）",
+             "人工确认取值：补 business_knowledge 的 data_constraint、补枚举状态机证据，"
+             "或关闭 --data-contract 恢复历史取值",
+             scenario_id=sid, step=step_name, field=prov.get("field"),
+             source=prov.get("source"), guessed=prov.get("guessed"))
+
+    # 8) 生成数据缺失待补充（D6/D8）：外键/必需入参无可信来源时该步不发请求，
+    # 需人工补数（input_key）后重跑；这是"不回退默认值"的执行期回执。
+    _seen_inputs: set[tuple] = set()
+    for link in (execution or {}).get("unresolved_links") or []:
+        if not isinstance(link, dict):
+            continue
+        key = (link.get("scenario_id"), link.get("step_name"), link.get("input_key"))
+        if key in _seen_inputs:
+            continue
+        _seen_inputs.add(key)
+        _add(items, "data_input_required",
+             f"{link.get('scenario_id') or '-'}/{link.get('step_name') or '-'}",
+             f"input_key={link.get('input_key') or '-'}（{link.get('note') or '缺少可信来源'}）",
+             "补充该 input_key 的真实数据（flow_data.yaml values 或测试数据夹具）后重跑",
+             scenario_id=link.get("scenario_id"), step=link.get("step_name"),
+             api_id=link.get("api_id"), input_key=link.get("input_key"),
+             blocking=True)
     return items
 
 
@@ -175,9 +282,10 @@ def render_markdown(result: dict) -> str:
 
 def build(execution: dict | None, state: dict | None, diagnosis: dict | None,
           business_knowledge: dict | None, low_confidence: float,
-          flow_plan: dict | None = None) -> dict:
+          flow_plan: dict | None = None,
+          scenarios: list[dict] | None = None) -> dict:
     items = collect(execution, state, diagnosis, business_knowledge, low_confidence,
-                    flow_plan)
+                    flow_plan, scenarios)
     counts: dict[str, int] = {}
     for it in items:
         counts[it["type"]] = counts.get(it["type"], 0) + 1
@@ -197,6 +305,8 @@ def main() -> int:
     ap.add_argument("--diagnosis-report", default=None)
     ap.add_argument("--business-knowledge", default=None)
     ap.add_argument("--flow-plan", default=None, help="modeler flow_plan.json（flow 待确认项）")
+    ap.add_argument("--scenarios-dir", default=None,
+                    help="modeler 场景目录（取 step.data_provenance 的 need_review 项）")
     ap.add_argument("--output", default=None)
     ap.add_argument("--low-confidence", type=float, default=0.6)
     ap.add_argument("--no-markdown", action="store_true")
@@ -205,7 +315,7 @@ def main() -> int:
     result = build(
         _load(args.execution_report), _load(args.failure_state),
         _load(args.diagnosis_report), _load(args.business_knowledge),
-        args.low_confidence, _load(args.flow_plan))
+        args.low_confidence, _load(args.flow_plan), _load_scenarios(args.scenarios_dir))
     if args.output:
         out_dir = args.output
     elif args.execution_report:

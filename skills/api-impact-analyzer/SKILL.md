@@ -2,7 +2,8 @@
 name: api-impact-analyzer
 description: |
   从 api-interface-detector 的 api_registry.json 出发，独立完成 ODG 显式依赖图构建 +
-  轻量级调用图融合 + N1~N8 负向场景规则匹配 + 增量变更影响分析。
+  轻量级调用图融合 + N1~N8 负向场景规则匹配 + 增量变更影响分析；
+  可选输出「变更测试范围报告」（Mode A 仅变更 / Mode B 需求对照，含 P0/P1/P2 分级）。
   单一职责：给下游 modeler 准备"全景影响视图"，不做场景编排。
 inputs:
   - name: registry_path
@@ -13,13 +14,13 @@ inputs:
     description: 上次扫描的 api_registry.json（增量 Drift 检测）
   - name: git_diff_range
     required: false
-    description: "变更驱动 raw 模式: Git commit range（如 HEAD~3..HEAD）或 tag 范围。impact-analyzer 内部调用 collect_change_context.py 自动解析 diff → 结构化 change_context"
+    description: "变更驱动 raw 模式: Git commit range（如 HEAD~3..HEAD）或 tag 范围。analyzer.py 内部直接解析 git diff → 结构化 change_context"
   - name: change_context_path
     required: false
-    description: "变更驱动 structured 模式: analyze-change-test-scope 产出的 change_context.json（含 changed_symbols / api_references / changed_files / lightweight_call_graph）。提供则跳过内部 git diff 解析，直接用结构化上下文，扫描范围更精准"
+    description: "变更驱动 structured 模式: 已有的 change_context.json，schema 必须与本 skill 产出一致（changed_files / changed_symbols / api_references / lightweight_call_graph）。提供则跳过内部 git diff 解析，直接用结构化上下文"
   - name: repository_path
     required: false
-    description: 仓库路径（collect_change_context.py / collect_repository_impact.py 执行 git 命令需要；默认 = detector 的 backend_path）
+    description: 仓库路径（analyzer.py 解析 git diff、collect_repository_impact.py 扫描调用图需要；默认 = detector 的 backend_path）
   - name: output_dir
     required: true
     description: 产出目录
@@ -45,8 +46,9 @@ version: "5.0"
 2. **轻量级调用图**（collect_repository_impact.py）：跨 Controller/Service/Repository 的调用关系，每条边带 confidence
 3. **N1~N8 负向场景规则匹配**：每个接口应该有哪些负向测试
 4. **增量变更影响分析**：改了 A，哪些 B/C/D 会被波及 → 最低测试维度映射
+5. **变更测试范围报告**（可选，Step 6）：把上面四项证据落成可评审的 P0/P1/P2 测试清单
 
-## 核心工作流（6 步）
+## 核心工作流（Step 0~6）
 
 ### Step 0：Evidence Contract 审计
 
@@ -69,6 +71,7 @@ version: "5.0"
 运行 `scripts/collect_repository_impact.py`，产出跨符号调用关系。映射到 ODG 新边类型：
 - `caller_propagation`：上游调用者 → 变更接口
 - `shared_method`：共享方法 → 所有消费者
+- `dependency-injected`：`@Autowired` / `@Resource` / `@Inject` 字段注入与构造器注入（修复「仅被注入的 Service 变更时 Controller 漏检」）
 - 新节点类型：`external` / `setup` / `cleanup`
 
 ### Step 3：负向场景规则匹配
@@ -78,8 +81,8 @@ version: "5.0"
 ### Step 4：增量变更分析（可选，change_driven 模式）
 
 **输入优先级**（从高到低）：
-1. `change_context_path`（structured）→ 直接复用 analyze-change-test-scope 的 changed_symbols + api_references + changed_files + lightweight_call_graph。跳过内部 git diff 解析，扫描范围最精准
-2. `git_diff_range`（raw）→ 内部调用 `scripts/collect_change_context.py` + `scripts/collect_repository_impact.py` 自己解析 diff，产出结构化 change_context
+1. `change_context_path`（structured）→ 直接复用外部 change_context 的 changed_files + changed_symbols + api_references + lightweight_call_graph。跳过内部 git diff 解析，扫描范围最精准（schema 必须与本 skill 产出一致，本 skill 不做 schema 归一化）
+2. `git_diff_range`（raw）→ analyzer.py 内部解析 git diff（name-only + `-U0` 行号定位方法），配合 `scripts/collect_repository_impact.py` 产出结构化 change_context
 3. 都没给 → 跳过，full 模式正常走；**functional 模式也走这里**——不传 git_diff_range/change_context_path，执行全量 ODG + 调用图 + N1~N8 负向规则
 
 **产出链路**：
@@ -94,6 +97,18 @@ version: "5.0"
 - enriched_registry.json 保留原 registry 所有字段 + 新增 negative_scenarios
 - 自检：ODG 是否有环、拓扑排序是否完整、调用图边 confidence 分布是否合理
 
+### Step 6（可选）：变更测试范围报告
+
+当用户要的是「这次变更该测什么」的可评审报告（而非机器可消费的 JSON）时，在 Step 1~5 的产物之上追加一份报告：
+
+1. **拿仓库上下文**：本地仓库或 range 直接走 Step 4；GitHub PR 先跑 `scripts/prepare_pr_workspace.py --pr-url <url>`（可选 `--repo` / `--cache-dir`）得到安全的 detached worktree，再用返回的 `range` 走 Step 4。不执行 `git pull` / `git checkout` / `git reset`，不在用户活跃分支上操作。
+2. **证据源限定**：只使用 `change_context.json`（changed_files / changed_symbols / api_references）、`odg.json`（caller_propagation / shared_method 边）与 `collect_repository_impact.py` 的 `repository_scan` / `impact_paths`。`scan_complete=false` 时不得声称覆盖全部调用方。
+3. **选模式**：无需求输入 → Mode A（仅变更，推断意图须标置信度）；有需求/验收标准 → Mode B（需求对照，状态仅取 `已覆盖` / `部分覆盖` / `未发现实现` / `实现与需求冲突` / `需确认`，并单列 `疑似超范围实现`）。
+4. **写报告**：风险分级、变更→测试维度映射、场景质量要求见 `references/impact-and-test-guide.md`；报告结构见 `references/report-template.md`。每条测试项标注 P0/P1/P2、类型、证据（文件:行号或需求 ID）与可观察预期结果。
+5. **降级标注**：拿不到完整仓库时必须写明 `未获取完整仓库，无法确认所有间接调用方和完整回归范围。`，报告标记 `Diff-only analysis`。
+
+本步骤只产出报告，不修改业务代码、不自动执行测试。
+
 ## 模块索引
 
 ```
@@ -102,14 +117,19 @@ api-impact-analyzer/
 ├── schemas/
 │   ├── odg.schema.json                   ← ODG JSON Schema
 │   └── diff_report.schema.json           ← Drift/Diff JSON Schema
+├── references/
+│   ├── impact-and-test-guide.md          ← 风险分级 + 变更→测试维度 + 场景质量（Step 6）
+│   └── report-template.md                ← 变更测试范围报告模板（Mode A/B，Step 6）
 ├── patterns/
 │   ├── api-negative-scenarios.md         ← N1~N8 负向规则库
 │   ├── change-to-test-heuristics.md      ← 变更信号→最低测试维度
 │   └── drift-dimensions.md               ← Breaking Change 严重级别
 └── scripts/
-    ├── collect_change_context.py          ← Git 变更证据收集（只读）
-    ├── collect_repository_impact.py       ← 轻量级调用图 + 传递影响计算
-    └── detect_breaking_changes.py         ← Breaking Change 自动检测
+    ├── analyzer.py                       ← 主入口：ODG + 调用图融合 + 负向规则 + change_context
+    ├── collect_repository_impact.py      ← 轻量级调用图（含 Spring DI 注入边）+ 传递影响计算
+    ├── prepare_pr_workspace.py           ← GitHub PR → 安全 detached worktree（Step 6）
+    ├── detect_breaking_changes.py        ← Breaking Change 自动检测
+    └── governance_metrics.py             ← 治理指标
 ```
 
 ## 与上下游协作
@@ -123,5 +143,5 @@ api_registry.json ──► api-impact-analyzer ──► odg.json
 
 ## 单一职责边界
 
-- ✅ 做：ODG 构建、调用图、负向规则匹配、变更影响分析
-- ❌ 不做：场景 yaml 编排（modeler 负责）、负向 step 注入（negative-modeler 负责）
+- ✅ 做：ODG 构建、调用图、负向规则匹配、变更影响分析、GitHub PR 工作区准备、变更测试范围报告（Step 6，可选）
+- ❌ 不做：场景 yaml 编排（modeler 负责）、负向 step 注入（negative-modeler 负责）、修改业务代码、自动执行测试

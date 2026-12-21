@@ -102,7 +102,7 @@ def _pr_info_from_gh(url: str, owner: str, repo: str, number: int, timeout: int)
 def _pr_info_from_api(owner: str, repo: str, number: int, timeout: int) -> PullRequestInfo:
     request = urllib.request.Request(
         f"https://api.github.com/repos/{owner}/{repo}/pulls/{number}",
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "analyze-change-test-scope"},
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "api-impact-analyzer"},
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -174,7 +174,7 @@ def matching_remote(repo: Path, expected: str, timeout: int = DEFAULT_TIMEOUT) -
 
 
 def _fetch_pr_refs(repo: Path, remote: str, info: PullRequestInfo, timeout: int) -> None:
-    namespace = f"refs/analyze-change-test-scope/pr-{info.number}"
+    namespace = f"refs/api-impact-analyzer/pr-{info.number}"
     run_command(
         [
             "git",
@@ -217,7 +217,7 @@ def prepare_workspace(
 ) -> dict[str, Any]:
     info = info_provider(pr_url, timeout)
     expected = f"{info.owner}/{info.repo}"
-    cache = (cache_dir or Path(tempfile.gettempdir()) / "analyze-change-test-scope").resolve()
+    cache = (cache_dir or Path(tempfile.gettempdir()) / "api-impact-analyzer").resolve()
 
     candidate = repository_root((repo_path or Path.cwd()).expanduser().resolve(), timeout)
     remote = matching_remote(candidate, expected, timeout) if candidate else None

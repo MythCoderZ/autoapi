@@ -47,8 +47,38 @@ def _extract_header(response: requests.Response, header_name: str) -> tuple[bool
     return True, raw
 
 
+def _last_key(path_expr: str) -> str:
+    parts = [p for p in re.split(r"[.\-\[\]]", path_expr or "") if p and p not in ("$", "*")]
+    return parts[-1] if parts else ""
+
+
+def _deep_search(obj: Any, key: str, max_nodes: int = 5000) -> tuple[bool, Any, str]:
+    """按末级字段名 BFS 深搜（K6 兜底）：只返回首个非空命中及其可读路径。"""
+    if not key:
+        return False, None, ""
+    queue: list[tuple[str, Any]] = [("", obj)]
+    seen = 0
+    while queue:
+        prefix, node = queue.pop(0)
+        seen += 1
+        if seen > max_nodes:
+            break
+        if isinstance(node, dict):
+            if key in node and node[key] is not None:
+                return True, node[key], f"{prefix}.{key}".lstrip(".")
+            for k, v in node.items():
+                if isinstance(v, (dict, list)):
+                    queue.append((f"{prefix}.{k}", v))
+        elif isinstance(node, list):
+            for idx, v in enumerate(node):
+                if isinstance(v, (dict, list)):
+                    queue.append((f"{prefix}[{idx}]", v))
+    return False, None, ""
+
+
 def extract_vars(response: requests.Response, extract_list: list[dict] | None,
-                 vars_pool: VariablesPool, producer: str = "") -> list[dict]:
+                 vars_pool: VariablesPool, producer: str = "",
+                 allow_deep_search: bool = False) -> list[dict]:
     """按 extract 定义从响应中提取变量。
 
     支持三种取值来源（source 可省略，按字段自动推断）：
@@ -56,6 +86,9 @@ def extract_vars(response: requests.Response, extract_list: list[dict] | None,
       - header（如 Location / X-Resource-Id）
       - status（HTTP 状态码）
     可选后处理：regex 单捕获组、default 兜底、transform 类型/模板转换。
+
+    K6：body 精确路径未命中时按末级字段名深搜，命中结果写入 `fallback_candidate`
+    （默认只留痕、不注入）；`allow_deep_search=True` 才参与渲染，且标记 inference 证据。
     """
     results: list[dict] = []
     if not extract_list:
@@ -69,6 +102,7 @@ def extract_vars(response: requests.Response, extract_list: list[dict] | None,
         required = bool(item.get("required", True))
         source = item.get("source") or ("header" if item.get("header") else "body")
         found, value, error = False, None, ""
+        extra: dict = {}
 
         if source == "header":
             found, value = _extract_header(response, item.get("header", ""))
@@ -89,6 +123,21 @@ def extract_vars(response: requests.Response, extract_list: list[dict] | None,
                 found, value = jsonpath_get(body, jsonpath_expr)
                 if not found:
                     error = f"path '{jsonpath_expr}' not found"
+                    # K6：末级字段深搜兜底（记录候选；是否注入由调用方策略决定）
+                    cand_found, cand_value, cand_path = _deep_search(
+                        body, _last_key(jsonpath_expr))
+                    if cand_found:
+                        extra = {
+                            "fallback_candidate": {
+                                "strategy": "deep_search",
+                                "path": cand_path,
+                                "value": redact_scalar(name, _safe_truncate(cand_value, 100)),
+                            },
+                            "evidence_kind": "inference",
+                        }
+                        if allow_deep_search:
+                            found, value, error = True, cand_value, ""
+                            extra["extraction_fallback"] = "deep_search"
 
         if found and item.get("regex"):
             match = re.search(item["regex"], str(value))
@@ -103,7 +152,8 @@ def extract_vars(response: requests.Response, extract_list: list[dict] | None,
 
         if not found:
             results.append({"name": name, "source": source, "extracted": False,
-                            "required": required, "error": error, "producer": producer})
+                            "required": required, "error": error, "producer": producer,
+                            **extra})
             continue
 
         try:
@@ -111,14 +161,14 @@ def extract_vars(response: requests.Response, extract_list: list[dict] | None,
         except (TypeError, ValueError) as exc:
             results.append({"name": name, "source": source, "extracted": False,
                             "required": required, "producer": producer,
-                            "error": f"transform 失败: {exc}"})
+                            "error": f"transform 失败: {exc}", **extra})
             continue
 
         vars_pool.set(name, value, source=producer or None)
         results.append({"name": name, "source": source, "extracted": True,
                         "required": required,
                         "value": redact_scalar(name, _safe_truncate(value, 100)),
-                        "producer": producer})
+                        "producer": producer, **extra})
     return results
 
 

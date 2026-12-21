@@ -104,7 +104,7 @@ detect ──► impact ──┬──► model ──────┬──► 
 | L4 待人工确认队列 | `--no-review-queue` 关闭 | 开启 | 无感（不阻断流水线） | `<out>/engine/review_queue.{json,md}` |
 | L6 单文件 HTML 报告 | `--html-report` 开启 | 关闭 | 无感 | `<out>/report.html` |
 
-- L4 `step_review_queue`：只读聚合 draft 已知问题 / 业务知识候选 / 业务知识待确认 / 低置信诊断假设 / flaky 簇，**不自动决策**，把需要人确认的项集中呈现。
+- L4 `step_review_queue`：只读聚合 draft 已知问题 / 业务知识候选 / 业务知识待确认 / 低置信诊断假设 / flaky 簇 / 生成数据取值待确认（场景 step 的 `data_provenance.need_review`）/ 生成数据缺失待补充（`unresolved_links`），**不自动决策**，把需要人确认的项集中呈现。
 - L6 `step_html_report`：纯展示层，把 execution / coverage / trend / health / review_queue 渲染为自包含单文件 HTML（无 JS、无外链），缺失输入自动跳过。
 
 ## Evidence Contract 跨 Skill 传递

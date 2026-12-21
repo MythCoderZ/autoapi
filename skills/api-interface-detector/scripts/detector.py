@@ -956,7 +956,7 @@ def _parse_nested_class_fields(nested_body: str) -> list[dict]:
         if fname in ("class", "interface", "enum") or jtype in ("return", "new"):
             continue
         jtype_clean = re.sub(r"<.*>", "", jtype).strip()
-        fields.append({
+        nested_field = {
             "name": fname,
             "json_name": fname,
             "type": resolve_java_type(jtype_clean),
@@ -964,7 +964,13 @@ def _parse_nested_class_fields(nested_body: str) -> list[dict]:
             "ignored": bool(re.search(r"@JsonIgnore\b", annotations_str)),
             "inherited_from": None,
             "source": "dto_field",
-        })
+        }
+        # Z3：仅 @NotBlank/@NotEmpty 的字段才存在"空串被拒"分支（@NotNull 允许空串）
+        if re.search(r"@NotBlank\b", annotations_str):
+            nested_field["blank_constraint"] = "not_blank"
+        elif re.search(r"@NotEmpty\b", annotations_str):
+            nested_field["blank_constraint"] = "not_empty"
+        fields.append(nested_field)
     return fields
 
 
@@ -1120,6 +1126,13 @@ def _resolve_dto_fields(dto_class: str, java_files: list[str],
                 "inherited_from": None,
                 "source": "dto_field",
             }
+            # Z3：区分「必填且不接受空串」（@NotBlank/@NotEmpty）与仅 @NotNull（允许空串），
+            # 供 neg_modeler 生成 N1_004「字段存在但值为空串/空白串」变体。
+            # 仅在确有该注解时输出，其余字段产物字节不变。
+            if re.search(r"@NotBlank\b", annotations_str):
+                field["blank_constraint"] = "not_blank"
+            elif re.search(r"@NotEmpty\b", annotations_str):
+                field["blank_constraint"] = "not_empty"
             # P4-y: 若字段类型是自定义枚举类（非 Java 内建类型），提取其常量值，
             # 供 modeler 生成合法枚举值（如 ProductStatus 的 ON_SALE/OFF_SALE）。
             if resolved not in JAVA_TYPE_MAP.values() and resolved not in (
@@ -3895,6 +3908,19 @@ def build_registry(
             request_obj["body_fields"] = visible
             request_obj["body_fields_total"] = len(dto_fields)
             request_obj["body_fields_inherited"] = sum(1 for f in dto_fields if f.get("inherited_from"))
+            # D1：请求侧约束驱动取值（可选）。复用响应侧 Observation→Confirmation，
+            # 只挂 confirmed 约束，避免把不可判定约束用于生成"业务合法值"。
+            if _DETECTOR_REQUEST_CONSTRAINTS:
+                _cand = _extract_response_constraints(cm.body_type, java_files)
+                _conf = _confirm_response_constraints(
+                    _cand, api_desc=f"{cm.http_method} {cm.full_path}",
+                    use_llm=_DETECTOR_LLM_CONFIRM) if _cand else []
+                _by_field = {c.get("field"): c.get("constraints") or []
+                             for c in _conf if c.get("field")}
+                for _f in visible:
+                    _name = _f.get("json_name") or _f.get("name")
+                    if _name in _by_field and _by_field[_name]:
+                        _f["constraints"] = _by_field[_name]
         response_obj = {
             "primary_type": cm.returns_entity or cm.returns_async or "",
             "status_codes": [200, 400, 401, 500],
@@ -4161,6 +4187,10 @@ def _infer_param_flows(interfaces: list[dict]) -> list[dict]:
 # 4.3: RBCTest OC Confirmation 阶段的可选 LLM 开关（全局，由 --llm-confirm 设置）
 _DETECTOR_LLM_CONFIRM = False
 
+# D1：请求侧约束驱动取值（全局，由 --request-constraints 设置）。默认关闭，
+# 不传开关时 request.body_fields 不新增 constraints 字段，产物字节级不变。
+_DETECTOR_REQUEST_CONSTRAINTS = False
+
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="api-interface-detector v5")
@@ -4175,6 +4205,9 @@ def main() -> int:
                     help="可选：runner/pipeline 产出的 feedback.json，用于剪枝/晋升链路")
     ap.add_argument("--llm-confirm", action="store_true",
                     help="4.3: RBCTest OC Confirmation 阶段启用可选 LLM 语义确认（未接入 LLM 时回退规则确认）")
+    ap.add_argument("--request-constraints", action="store_true",
+                    help="D1：复用响应侧约束挖掘，把 @Size/@Pattern/@Min/@Max 等写入 "
+                         "request.body_fields[].constraints（默认关闭，不传时产物不变）")
     ap.add_argument("--business-knowledge", default=None,
                     help="可选：人工确认业务知识库 business_knowledge.json 路径；"
                          "缺省时自动发现输出目录下同名文件。合并优先级 人工确认>源码推断>机器反馈，不改写 confidence")
@@ -4183,10 +4216,15 @@ def main() -> int:
     ap.add_argument("--incremental", action="store_true",
                     help="B3：增量接口索引（默认关）。复用输出目录下 api_registry.json 的 "
                          "first_seen/last_seen 历史，标注新增/变更/消失接口，不改变接口集合")
+    ap.add_argument("--no-implicit-constraints", action="store_true",
+                    help="关闭源码隐式约束探测（默认开启）。探测软删除/乐观锁/唯一键/"
+                         "配置默认值/事务·定时·MQ，只落 registry 不改 confidence")
     args = ap.parse_args()
 
     global _DETECTOR_LLM_CONFIRM
     _DETECTOR_LLM_CONFIRM = args.llm_confirm
+    global _DETECTOR_REQUEST_CONSTRAINTS
+    _DETECTOR_REQUEST_CONSTRAINTS = args.request_constraints
 
     backend = args.backend
     if not os.path.isdir(backend):
@@ -4549,6 +4587,22 @@ def main() -> int:
                      len(_added), len(_changed), len(_removed))
         except Exception as exc:  # 失败无感
             log.warning("  增量索引跳过（非致命）: %s", exc)
+
+    # ── Step 6.7: 源码隐式约束探测（默认开启，失败无感）──────────────
+    # 软删除 / 乐观锁 / 唯一键 / 配置默认值 / 事务·定时·MQ：只探测并落 registry，
+    # 不生成用例、不改 confidence；下游需显式开启才消费（A3 探测与生成分离）。
+    if not args.no_implicit_constraints:
+        try:
+            from implicit_constraints import scan_implicit_constraints
+            registry["implicit_constraints"] = scan_implicit_constraints(
+                java_files, backend, registry.get("tables") or [])
+            _ic = registry["implicit_constraints"]["summary"]
+            log.info("  隐式约束：软删除 %d / 乐观锁 %d / 唯一键 %d 表，配置默认值 %d，事务 %d，定时 %d，MQ %d",
+                     _ic["tables_with_soft_delete"], _ic["tables_with_version"],
+                     _ic["tables_with_unique"], _ic["config_defaults"],
+                     _ic["transactions"], _ic["scheduled"], _ic["mq_listeners"])
+        except Exception as exc:  # 失败无感
+            log.warning("  隐式约束探测跳过（非致命）: %s", exc)
 
     log.info("Step 6.5: OpenAPI 生成 (增强版, DTO schema + 响应包装)")
     openapi = generate_openapi(controllers, db_config, registry=registry, response_format=response_format)

@@ -503,6 +503,98 @@ def _scan_generic_graph(
     return list(nodes.values()), calls, truncated, False
 
 
+# ── 阶段4（4.2）：Spring DI 注入边补全（借鉴 DIRTS） ──────────────
+# 扫描 @Autowired / @Resource / @Inject 字段注入与构造器注入，为 ODG 增加
+# dependency-injected 边，修复「仅被注入的 Service 变更时 Controller 漏检」。
+_JAVA_DI_RE = re.compile(r"@(?:Autowired|Resource|Inject)\b")
+_JAVA_FIELD_TYPE_RE = re.compile(r"\b([A-Z]\w*)\s+\w+\s*(?:=|;|,)")
+_JAVA_CTOR_PARAM_RE = re.compile(r"\b([A-Z]\w*)\s+\w+\s*[,)]")
+
+
+def _scan_java_di_edges(
+    graph_files: list[Path],
+    root: Path,
+    nodes: list[GraphNode],
+    max_edges: int,
+    deadline: float,
+) -> list[CallSite]:
+    """识别 Spring DI 注入边，返回未解析的 CallSite（caller=注入方类节点）。
+
+    注入方类（如 Controller）依赖被注入类型（如 Service）；当 Service 变更时，
+    注入方应被纳入波及范围。解析在 build_lightweight_call_graph 内用 symbol_index 完成。
+    """
+    class_nodes_by_file: dict[str, list[GraphNode]] = {}
+    for node in nodes:
+        if node.kind == "class":
+            class_nodes_by_file.setdefault(node.file, []).append(node)
+
+    di_calls: list[CallSite] = []
+    for path in graph_files:
+        if path.suffix.lower() != ".java":
+            continue
+        if time.monotonic() >= deadline or len(di_calls) >= max_edges:
+            break
+        relative = path.relative_to(root).as_posix()
+        class_nodes = sorted(class_nodes_by_file.get(relative, []), key=lambda n: n.line)
+        if not class_nodes:
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        # 类区间 [start_line, next_class_line)
+        bounds = [
+            (class_nodes[i], class_nodes[i].line,
+             class_nodes[i + 1].line if i + 1 < len(class_nodes) else len(lines) + 1)
+            for i in range(len(class_nodes))
+        ]
+        current: tuple[GraphNode, int, int] | None = None
+        di_types: dict[str, dict[str, int]] = {}
+        pending_di = False
+        for idx, line in enumerate(lines, 1):
+            if current is None or idx >= current[2]:
+                current = next((b for b in bounds if b[1] <= idx < b[2]), None)
+                pending_di = False
+            if current is None:
+                continue
+            cnode, _, _ = current
+            # 字段注入：@Autowired private Service service;（注解与字段可同行，也可分行）
+            if _JAVA_DI_RE.search(line):
+                m = _JAVA_FIELD_TYPE_RE.search(line)
+                if m and m.group(1) != cnode.symbol:
+                    di_types.setdefault(cnode.id, {})[m.group(1)] = idx
+                    pending_di = False
+                else:
+                    pending_di = True
+                continue
+            if pending_di:
+                if not line.strip():
+                    continue
+                pending_di = False
+                m = _JAVA_FIELD_TYPE_RE.search(line)
+                if m and m.group(1) != cnode.symbol:
+                    di_types.setdefault(cnode.id, {})[m.group(1)] = idx
+            # 构造器注入：public Controller(Service service, Repo repo)
+            if re.search(rf"\b(?:public|protected|private)?\s*{re.escape(cnode.symbol)}\s*\(", line):
+                for pm in _JAVA_CTOR_PARAM_RE.finditer(line):
+                    if pm.group(1) != cnode.symbol:
+                        di_types.setdefault(cnode.id, {})[pm.group(1)] = idx
+
+        for caller_id, types in di_types.items():
+            for dep_type, dep_line in sorted(types.items()):
+                di_calls.append(
+                    CallSite(
+                        caller_id,
+                        dep_type,
+                        relative,
+                        dep_line,
+                        f"Spring DI injection: {dep_type}",
+                        "di-injection",
+                    )
+                )
+    return di_calls
+
+
 def _impact_paths(
     nodes: list[GraphNode], edges: list[dict[str, Any]], max_depth: int = 4, max_paths: int = 200
 ) -> list[dict[str, Any]]:
@@ -607,6 +699,30 @@ def build_lightweight_call_graph(
                 "confidence": "medium" if len(resolved) == 1 else "low",
             }
         )
+
+    # ── 阶段4（4.2）：DI 注入边补全（借鉴 DIRTS），追加到边集 ──
+    di_calls = _scan_java_di_edges(graph_files, root, nodes, max_edges, deadline)
+    for call in di_calls:
+        if len(edges) >= max_edges:
+            break
+        resolved = symbol_index.get(call.callee_symbol, [])[:5]
+        if not resolved:
+            continue  # 未解析注入类型（外部 jar/缺失）不建边，避免悬空
+        edges.append(
+            {
+                "caller": call.caller,
+                "callee_symbol": call.callee_symbol,
+                "resolved_callees": resolved,
+                "file": call.file,
+                "line": call.line,
+                "evidence": call.evidence,
+                "parser": call.parser,
+                "confidence": "high" if len(resolved) == 1 else "medium",
+                "edge_kind": "dependency-injected",
+            }
+        )
+        calls.append(call)  # 计入 call_sites_indexed
+
     complete = not truncated and not parse_failures and scanned == len(graph_files)
     return {
         "repository_scan": {
@@ -615,6 +731,7 @@ def build_lightweight_call_graph(
             "definitions_indexed": len(nodes),
             "call_sites_indexed": len(calls),
             "call_edges_emitted": len(edges),
+            "di_injection_edges": sum(1 for e in edges if e.get("edge_kind") == "dependency-injected"),
             "scan_complete": complete,
             "parse_failures": parse_failures[:50],
         },
@@ -624,6 +741,7 @@ def build_lightweight_call_graph(
         "limits": [
             "Python relationships use AST; JavaScript, TypeScript, Java, and Vue use lightweight regex and brace scopes.",
             "Name resolution is local and heuristic; overloads, imports, inheritance, dynamic dispatch, reflection, and generated code may be ambiguous.",
+            "Phase 4: Spring DI injection edges (dependency-injected) are added for @Autowired/@Resource/@Inject and constructor injection.",
         ],
     }
 

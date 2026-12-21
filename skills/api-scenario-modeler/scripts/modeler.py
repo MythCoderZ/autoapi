@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import glob as glob_mod
 import json
 import logging
@@ -580,11 +581,14 @@ def _build_scenario_yaml(scenario_id: str, description: str, priority: str,
         )
 
     steps = []
+    # D6：外键字段收口到 B 档真实数据时，fixture 在场景级统一声明
+    scenario_fixtures: list[dict] = []
     for idx, intf in enumerate(interfaces):
         # P0-1: logout/refresh 等端点虽被 security permitAll，但实际需要 token
         if any(p in intf.get("full_path", "").lower() for p in _AUTH_FORCE_PATHS):
             intf["auth_required"] = True
-        step = _build_step(intf, auth_token_name, registry, idx, role_to_auth_ref)
+        step = _build_step(intf, auth_token_name, registry, idx, role_to_auth_ref,
+                           fixtures_out=scenario_fixtures)
         steps.append(step)
 
     ctx_result = _inject_context_refs(steps, interfaces, registry)
@@ -617,6 +621,9 @@ def _build_scenario_yaml(scenario_id: str, description: str, priority: str,
         "teardown": {"db_cleanup_after": db_cleanup_after},
         "steps": steps,
     }
+    # D6：外键字段的真实数据 fixture（B 档，只读 SELECT）
+    if scenario_fixtures:
+        result["fixtures"] = scenario_fixtures
     # P2-1: 自愈机制默认启用 —— 主链路场景注入场景级 self_heal 块，
     # 使瞬态故障（408/409/429/5xx）自动重试，避免被误判为接口缺陷。
     # 负向/回归场景（由 neg_modeler 生成）不注入：其失败是「服务端未按预期
@@ -661,8 +668,40 @@ def _path_param_has_producer(intf: dict, registry: dict | None = None) -> bool:
     return False
 
 
+# A3：仅在 --implicit-rules 开启时用 registry 的隐式约束修正断言；默认关，产物不变。
+_IMPLICIT_RULES = False
+
+
+def _soft_delete_column(table: str, registry: dict | None) -> str:
+    """逻辑删除表返回软删除列名；未开启开关或未探测到时返回空串。"""
+    if not _IMPLICIT_RULES or not table:
+        return ""
+    tables = ((registry or {}).get("implicit_constraints") or {}).get("tables") or {}
+    info = tables.get(table) or {}
+    return str(info.get("soft_delete_column") or "")
+
+
+def _delete_db_assert(table: str, where_clause: Any, confidence: float,
+                      registry: dict | None) -> dict:
+    """删除后的 DB 终态断言：物理删除=行消失；逻辑删除=行仍在、标记置位。"""
+    soft = _soft_delete_column(table, registry)
+    if soft:
+        # 逻辑删除项目里断言 not_exists 必然假失败；改为"行仍在"并把标记值列交人工确认
+        return {
+            "table": table, "operator": "exists", "where": where_clause,
+            "confidence": confidence, "soft_delete_column": soft, "need_review": True,
+            "description": f"验证 {table} 记录仍存在（逻辑删除列 {soft} 已置位；删除标记值待确认）",
+        }
+    return {
+        "table": table, "operator": "not_exists", "where": where_clause,
+        "confidence": confidence,
+        "description": f"验证 {table} 表记录已删除",
+    }
+
+
 def _build_step(intf: dict, auth_token_name: str, registry: dict, idx: int,
-                role_to_auth_ref: dict[str, str] | None = None) -> dict:
+                role_to_auth_ref: dict[str, str] | None = None,
+                fixtures_out: list[dict] | None = None) -> dict:
     step_name = _sanitize_id(intf.get("controller", "api").lower() + "_" + intf.get("method", "get").lower())
     step = {
         "name": step_name,
@@ -690,17 +729,53 @@ def _build_step(intf: dict, auth_token_name: str, registry: dict, idx: int,
         step["path"] = new_path
 
     req = {"headers": {"Content-Type": "application/json"}}
+    _fk_unresolved: list[dict] = []
+    _precheck_out: list[dict] = []
     if query_params:
         query = {}
         for qp in query_params:
             qname = qp.get("name", "") if isinstance(qp, dict) else qp
             qtype = qp.get("type", "string") if isinstance(qp, dict) else "string"
+            # D6/D8：query 里的外键同样不得静默填类型默认值
+            if _DATA_CONTRACT and re.search(r"[Ii]d$", qname):
+                _qfk = _DB_FK_MAP.get(_to_snake(qname)) if fixtures_out is not None else None
+                if _qfk:
+                    query[qname] = "${" + qname + "}"
+                    fixtures_out.append({
+                        "name": qname, "tier": "B", "source": "db", "required": True,
+                        "query": (f"SELECT {_sanitize_sql_ident(_qfk.get('ref_column'))} AS val "
+                                  f"FROM {_sanitize_sql_ident(_qfk.get('ref_table'))} LIMIT 1"),
+                        "column": "val",
+                    })
+                    _precheck_out.append({
+                        "kind": "fk_exists", "field": qname,
+                        "table": _qfk.get("ref_table"), "column": _qfk.get("ref_column"),
+                    })
+                elif _FK_NEEDS_INPUT and fixtures_out is not None:
+                    _key = _fk_input_key(intf, qname)
+                    query[qname] = "${user_input:" + _key + "}"
+                    _fk_unresolved.append({
+                        "field": qname, "input_key": _key, "location": "query",
+                        "reason": "外键字段无可信来源（未配 --flow-db 或未探测到映射）",
+                    })
+                else:
+                    query[qname] = _default_val_for_type(qtype)
+                continue
             query[qname] = _default_val_for_type(qtype)
         req["query"] = query
 
     # GET/HEAD/DELETE 不带 body；只有写方法且检测到 body 参数才生成
     if intf["method"].upper() in ("POST", "PUT", "PATCH") and body_type and body_type not in ("void", "Void", ""):
-        req["body"] = _build_default_body(intf)
+        _prov: list[dict] = []
+        _consistency: list[dict] = []
+        req["body"] = _build_default_body(intf, registry, _prov, fixtures_out, _precheck_out,
+                                          _consistency, _fk_unresolved)
+        # D3：值来源留痕（字段 → 来源/是否为猜测值）
+        if _prov:
+            step["data_provenance"] = _prov
+        # D5：业务一致性候选（断言引擎暂不支持算术，先随场景留痕待人工确认）
+        if _consistency:
+            step["consistency_candidates"] = _consistency
     # P1-3: multipart/form-data 文件上传（@RequestParam MultipartFile）。
     # file_params 表示该接口接收文件，必须发送文件 part 才能命中业务逻辑，
     # 否则服务端因缺文件参数而拒绝（主链路假失败）。runner 依据 body 中的
@@ -714,6 +789,15 @@ def _build_step(intf: dict, auth_token_name: str, registry: dict, idx: int,
             mp_body[fname] = "test.txt"
         if mp_body:
             req["body"] = mp_body
+
+    # D8：发请求前的数据自检（唯一键是否已存在 / 外键是否可解析，body + query 合并记账）
+    if _precheck_out:
+        step["data_precheck"] = _precheck_out
+    # D6/D8：外键无证据可解析 → 交 needs_input 门控（runner 默认拒绝发送该步）
+    if _fk_unresolved:
+        step["needs_input"] = True
+        step["input_key"] = _fk_unresolved[0]["input_key"]
+        step["unresolved_inputs"] = _fk_unresolved
 
     step["request"] = req
 
@@ -888,12 +972,8 @@ def _build_step(intf: dict, auth_token_name: str, registry: dict, idx: int,
                     "description": f"验证 {tbl} 表记录已更新",
                 })
             elif op == "DELETE":
-                db_asserts.append({
-                    "table": tbl, "operator": "not_exists",
-                    "where": where_clause,
-                    "confidence": confidence,
-                    "description": f"验证 {tbl} 表记录已删除",
-                })
+                db_asserts.append(
+                    _delete_db_assert(tbl, where_clause, confidence, registry))
         if db_asserts:
             step["db_asserts"] = db_asserts
 
@@ -918,6 +998,346 @@ def _default_val_for_type(t: str) -> Any:
     if t in ("object", "map"):
         return {}
     return ""
+
+
+# ── D1~D6：测试数据业务合规性（每个字段值都要能回答"为什么是这个值"） ──
+# 默认开启（--no-data-contract 关闭）；不改变场景结构，只让取值有据可依，
+# 并把"猜出来的值"留痕，供 report 区分"约束推导"与"猜"。
+_DATA_CONTRACT = True
+
+# D6：外键列 → {ref_table, ref_column}（仅在提供 --flow-db 且可 introspect 时填充）
+_DB_FK_MAP: dict[str, dict] = {}
+
+# D6/D8：外键无证据可解析时是否改走 needs_input 门控（不回退类型默认值）。
+# 默认关闭：阻断步骤会改变执行结果与退出码，必须显式开启。
+_FK_NEEDS_INPUT = False
+
+
+def _sanitize_sql_ident(name: Any) -> str:
+    """只允许 [A-Za-z_][A-Za-z0-9_]*；不允许的标识符返回空串（SQL 注入防护）。"""
+    text = str(name or "")
+    return text if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", text) else ""
+
+_NUMERIC_TYPES = {"integer", "number", "int", "long", "float", "double", "bigdecimal",
+                  "bigint", "short", "byte"}
+
+# D4：按操作语义挑「可用态」。创建类取初始态，查询/更新类取中间态。
+_ENUM_INITIAL_HINTS = ("NEW", "INIT", "CREATED", "CREATE", "DRAFT", "PENDING",
+                       "WAIT", "UNPAID", "UNSUBMITTED", "ENABLE", "ENABLED")
+_ENUM_MID_HINTS = ("ACTIVE", "ON_SALE", "ONSALE", "NORMAL", "ENABLED", "PAID",
+                   "SUCCESS", "PROCESSING", "VALID", "PUBLISHED", "OPEN")
+
+_PATTERN_TOKEN_RE = re.compile(
+    r"(\\.|\[[^\]]*\]|\([^()]*\)|\.|[^{}*+?|\\])"     # 单元
+    r"(\{[^}]*\}|[*+?])?"                              # 量词
+)
+_PATTERN_UNSUPPORTED = ("(?", "\\b", "\\B", "\\1", "\\s", "\\S", "\\D", "\\W", "|")
+
+
+def _regex_sample(pattern: str, limit: int = 64) -> str | None:
+    """从常见正则构造"能匹配该正则的最小合法样例"；构造不出返回 None。
+
+    支持：锚点、字符类、\\d/\\w、点号、非捕获组、交替首个分支、{n}/{n,}/{n,m}/+/*/?。
+    不支持的前瞻/边界/反向引用等一律返回 None，交由调用方标 need_review，
+    绝不静默塞随机串（那是"看起来合法"的假数据）。
+    """
+    src = str(pattern or "")
+    if not src:
+        return None
+    for bad in ("(?=", "(?!", "(?<", "\\b", "\\B", "\\1", "\\s", "\\S", "\\D", "\\W"):
+        if bad in src:
+            return None
+    body = src.strip()
+    if body.startswith("^"):
+        body = body[1:]
+    if body.endswith("$"):
+        body = body[:-1]
+    # 顶层交替：取第一个分支（保守，保证能匹配）
+    if "|" in body:
+        body = body.split("|")[0]
+        if "(" in body and ")" not in body:
+            return None
+
+    out: list[str] = []
+    pos = 0
+    while pos < len(body):
+        m = _PATTERN_TOKEN_RE.match(body, pos)
+        if not m:
+            return None
+        unit_raw, quant = m.group(1), m.group(2)
+        pos = m.end()
+
+        if unit_raw.startswith("\\"):
+            ch = {"d": "1", "w": "a"}.get(unit_raw[1:])
+            if ch is None:
+                if len(unit_raw) != 2:
+                    return None
+                ch = unit_raw[1]          # 转义字面量（\\. \\- 等）
+            unit = ch
+        elif unit_raw.startswith("["):
+            negated = unit_raw[1:2] == "^"
+            inner = unit_raw[2:-1] if negated else unit_raw[1:-1]
+            if negated:
+                unit = "a" if "a" not in inner else ("1" if "1" not in inner else None)
+            elif re.search(r"0-9|\\d", inner):
+                unit = "1"
+            elif re.search(r"A-Z", inner):
+                unit = "A"
+            elif re.search(r"a-z", inner):
+                unit = "a"
+            elif re.search(r"\\w", inner):
+                unit = "a"
+            else:
+                chars = [c for c in inner if c not in "\\^-]"]
+                unit = chars[0] if chars else None
+            if unit is None:
+                return None
+        elif unit_raw.startswith("("):
+            inner = unit_raw[1:-1]
+            if inner.startswith("?:"):
+                inner = inner[2:]
+            if not inner or "(" in inner:
+                return None
+            sub = _regex_sample(inner, limit)
+            if sub is None:
+                return None
+            unit = sub
+        elif unit_raw == ".":
+            unit = "a"
+        else:
+            unit = unit_raw
+
+        count = 1
+        if quant:
+            if quant.startswith("{"):
+                nums = re.findall(r"\d+", quant)
+                if not nums:
+                    return None
+                count = int(nums[0])       # {n}/{n,}/{n,m} 取最小满足长度
+            elif quant == "+":
+                count = 1
+            else:                          # * 或 ? → 0 次即可满足
+                count = 0
+        out.append(unit * count)
+        if sum(len(x) for x in out) > limit * 4:
+            return None
+
+    sample = "".join(out)
+    if not sample:
+        return None
+    try:
+        if not re.fullmatch(src, sample):
+            return None
+    except re.error:
+        return None
+    return sample
+
+
+def _fit_length(value: str, params: dict) -> str:
+    """按 @Size/@Length 的 min/max 调整长度（不改变字符合法性）。"""
+    try:
+        min_len = int(params["min"]) if params.get("min") not in (None, "") else None
+        max_len = int(params["max"]) if params.get("max") not in (None, "") else None
+    except (TypeError, ValueError):
+        return value
+    if max_len is not None and len(value) > max_len:
+        value = value[:max_len]
+    if min_len is not None and len(value) < min_len:
+        pad = "x"
+        value = value + pad * (min_len - len(value))
+    return value
+
+
+def _value_from_constraints(ftype: str, constraints: list[dict]) -> dict | None:
+    """D1：按源码约束生成业务合法值，返回 {value, source, need_review}。"""
+    if not constraints:
+        return None
+    by_kind: dict[str, list[dict]] = {}
+    for c in constraints:
+        if not isinstance(c, dict) or not c.get("kind"):
+            continue
+        # 与响应侧同口径：只用 Confirmation 阶段确认过的约束
+        if c.get("confirmed") is False:
+            continue
+        by_kind.setdefault(str(c["kind"]), []).append(c.get("params") or {})
+    if not by_kind:
+        return None
+
+    # 1) @Pattern：必须构造出能匹配的样例，构造不出交人工确认
+    for params in by_kind.get("pattern", []):
+        sample = _regex_sample(str(params.get("regexp") or ""))
+        if sample is None:
+            return {"value": None, "source": "constraint_pattern_unresolved",
+                    "need_review": True}
+
+    # 2) 数值区间
+    for kind in ("min", "decimal_min", "max", "decimal_max", "positive",
+                 "positive_or_zero", "negative", "negative_or_zero"):
+        if kind not in by_kind:
+            continue
+        if kind in ("positive", "positive_or_zero"):
+            base = 1.0
+        elif kind in ("negative", "negative_or_zero"):
+            base = -1.0
+        else:
+            params = by_kind[kind][0] or {}
+            raw = params.get("value") if "value" in params else params.get("min", params.get("max"))
+            try:
+                bound = float(raw)
+            except (TypeError, ValueError):
+                bound = 1.0
+            base = bound + 1 if kind in ("min", "decimal_min") else bound - 1
+        value: Any = int(base) if float(base).is_integer() else base
+        return {"value": value, "source": "constraint", "need_review": False}
+
+    # 3) 时间方向（@Past/@Future）
+    for kind, value in (("past", "2020-01-01"), ("past_or_present", "2020-01-01"),
+                        ("future", "2099-01-01"), ("future_or_present", "2099-01-01")):
+        if kind in by_kind:
+            return {"value": value, "source": "constraint", "need_review": False}
+
+    # 4) @Email
+    if "email" in by_kind:
+        return {"value": "test${rand4}@example.com", "source": "constraint",
+                "need_review": False}
+
+    # 5) @Pattern 已构造出样例 → 按 @Size 调整长度后返回
+    if by_kind.get("pattern"):
+        params = by_kind["pattern"][0] or {}
+        sample = _regex_sample(str(params.get("regexp") or ""))
+        if sample is not None:
+            for p in by_kind.get("size", []) + by_kind.get("length", []):
+                sample = _fit_length(sample, p)
+            return {"value": sample, "source": "constraint", "need_review": False}
+
+    # 6) 仅长度约束
+    for params in by_kind.get("size", []) + by_kind.get("length", []):
+        value = _fit_length("test${rand4}", params)
+        return {"value": value, "source": "constraint", "need_review": False}
+
+    # 7) @NotBlank/@NotEmpty：非空字符串即可（具体语义仍需字段名兜底）
+    if {"not_blank", "not_empty"} & set(by_kind):
+        return {"value": None, "source": "constraint_not_blank", "need_review": False}
+
+    return None
+
+
+def _pick_enum_value(enum_values: list[str], method: str) -> tuple[str, str, bool]:
+    """D4：按操作语义选枚举值，返回 (值, 来源, need_review)。"""
+    if not enum_values:
+        return "", "type_default", True
+    hints = _ENUM_INITIAL_HINTS if str(method).upper() == "POST" else _ENUM_MID_HINTS
+    upper = [(str(v), str(v).upper()) for v in enum_values]
+    for hint in hints:
+        for raw, up in upper:
+            if up == hint:
+                return raw, "enum_semantic", False
+    for hint in hints:
+        for raw, up in upper:
+            if hint in up:
+                return raw, "enum_semantic", False
+    # 无状态机证据：取声明首项但必须标 need_review（不得包装成确定结论）
+    return str(enum_values[0]), "enum_declared_order", True
+
+
+def _unique_columns_for(intf: dict, registry: dict | None) -> set[str]:
+    """D2：本接口涉及表的唯一键列（小写），未探测到则为空集。"""
+    if not _DATA_CONTRACT or not registry:
+        return set()
+    tables = ((registry.get("implicit_constraints") or {}).get("tables") or {})
+    if not tables:
+        return set()
+    touched = [t for t in ((intf.get("db") or {}).get("tables_touched") or []) if t]
+    scope = {t: tables[t] for t in touched if t in tables} if touched else tables
+    cols: set[str] = set()
+    for info in scope.values():
+        if not isinstance(info, dict):
+            continue
+        for c in info.get("unique_columns") or []:
+            cols.add(str(c).lower())
+    return cols
+
+
+def _max_len_from_constraints(constraints: list[dict]) -> int | None:
+    for c in constraints or []:
+        if not isinstance(c, dict):
+            continue
+        if c.get("kind") in ("size", "length"):
+            raw = (c.get("params") or {}).get("max")
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def _apply_cross_field_consistency(body: dict, provenance: dict[str, dict]) -> list[dict]:
+    """D5：同 DTO 内可机械判定的配对关系（时间区间 / 金额 = 单价 × 数量）。
+
+    只处理"命名对称 + 类型一致"的配对，语义型关系（状态流转序列）不在此处。
+    返回业务一致性候选（断言引擎暂不支持算术，故只作为候选留痕）。
+    """
+    candidates: list[dict] = []
+
+    def _val(key: str):
+        return body.get(key)
+
+    # 时间区间：xxxStart/xxxEnd、startXxx/endXxx、beginTime/endTime、from/to
+    keys = list(body.keys())
+    pairs: list[tuple[str, str]] = []
+    for k in keys:
+        low = k.lower()
+        stem = ""
+        for suffix in ("start", "begin", "from", "min"):
+            if low.endswith(suffix) and len(k) > len(suffix):
+                stem = low[: -len(suffix)]
+                for other in keys:
+                    ol = other.lower()
+                    if ol == stem + "end" or ol == stem + "finish" or ol == stem + "to" \
+                            or ol.endswith("end") and ol[:-3] == stem:
+                        pairs.append((k, other))
+        for prefix in ("start", "begin", "from"):
+            if low.startswith(prefix) and len(k) > len(prefix):
+                stem = low[len(prefix):]
+                for other in keys:
+                    if other.lower() in (("end" + stem), ("to" + stem), ("finish" + stem)):
+                        pairs.append((k, other))
+
+    for left, right in dict.fromkeys(pairs):
+        lv, rv = _val(left), _val(right)
+        if isinstance(lv, str) and isinstance(rv, str) and lv and rv:
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", rv) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", lv):
+                try:
+                    ldate = dt.datetime.strptime(lv, "%Y-%m-%d")
+                    rdate = dt.datetime.strptime(rv, "%Y-%m-%d")
+                    if rdate <= ldate:
+                        body[right] = (ldate + dt.timedelta(days=1)).strftime("%Y-%m-%d")
+                except ValueError:
+                    pass
+            provenance[right] = {"field": right, "source": "consistency",
+                                 "guessed": False}
+            candidates.append({"relation": "range", "left": left, "right": right,
+                               "rule": f"{right} 必须晚于 {left}"})
+
+    # 金额 = 单价 × 数量
+    price_key = next((k for k in keys if k.lower() in ("price", "unitprice", "unit_price")), "")
+    qty_key = next((k for k in keys if k.lower() in ("quantity", "qty", "count", "num")), "")
+    total_key = next((k for k in keys if k.lower() in ("total", "totalprice", "total_price",
+                                                       "amount", "totalamount")), "")
+    if price_key and qty_key and total_key:
+        try:
+            price = float(str(body[price_key]))
+            qty = float(str(body[qty_key]))
+            want = price * qty
+            body[total_key] = int(want) if float(want).is_integer() else round(want, 2)
+            provenance[total_key] = {"field": total_key, "source": "consistency",
+                                     "guessed": False}
+            candidates.append({"relation": "amount", "left": f"{price_key}*{qty_key}",
+                               "right": total_key,
+                               "rule": f"{total_key} = {price_key} × {qty_key}"})
+        except (TypeError, ValueError):
+            pass
+    return candidates
 
 
 def _success_value(registry: dict) -> int | None:
@@ -951,13 +1371,53 @@ def _method_to_db_op(method: str) -> str:
     }.get(method.upper(), "READ")
 
 
-def _build_default_body(intf: dict) -> dict:
-    """根据接口 request.body_fields 构建请求体；无 DTO 字段时退化为占位体。"""
+def _to_snake(name: str) -> str:
+    """camelCase → snake_case（用于把 xxxId 字段映射到 xxx_id 列）。"""
+    s = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", str(name or ""))
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s).lower()
+
+
+def _fk_input_key(intf: dict, field: str) -> str:
+    """D6/D8：外键待补数据的输入键（对应 flow_data.yaml values 的键名）。"""
+    raw = f"{intf.get('controller') or 'api'}_{intf.get('method') or 'post'}_{field}"
+    return _sanitize_id(raw.lower())
+
+
+def _build_default_body(intf: dict, registry: dict | None = None,
+                        provenance_out: list[dict] | None = None,
+                        fixtures_out: list[dict] | None = None,
+                        precheck_out: list[dict] | None = None,
+                        consistency_out: list[dict] | None = None,
+                        fk_unresolved_out: list[dict] | None = None) -> dict:
+    """根据接口 request.body_fields 构建请求体；无 DTO 字段时退化为占位体。
+
+    D1~D6：取值顺序收敛为 人工数据契约 > 枚举语义 > 源码约束 > 字段名语义 > 类型默认，
+    每个字段"为什么是这个值"记入 provenance（D3），外键/唯一键另出前置自检（D8）。
+    """
     body = {}
     request = intf.get("request") or {}
     body_fields = request.get("body_fields") or []
     path_params = request.get("path_params", [])
     query_params = request.get("query_params", [])
+    method = str(intf.get("method") or "").upper()
+
+    provenance: dict[str, dict] = {}
+
+    def _record(field: str, source: str, guessed: bool, need_review: bool = False) -> None:
+        item = {"field": field, "source": source, "guessed": bool(guessed)}
+        if need_review:
+            item["need_review"] = True
+        provenance[field] = item
+
+    # D7：人工数据契约（business_knowledge kind=data_constraint）优先级最高
+    manual_values: dict[str, Any] = {}
+    for dc in intf.get("data_constraints") or []:
+        if isinstance(dc, dict) and dc.get("field"):
+            manual_values[str(dc["field"])] = dc.get("value")
+
+    # D2：本接口涉及表的唯一键列（小写）；D6：外键列 → 目标表
+    unique_cols = _unique_columns_for(intf, registry)
+    field_constraints: dict[str, list[dict]] = {}
 
     # 1) 优先使用 DTO 字段（body_fields）
     valid_types = {"string", "integer", "int", "long", "number", "boolean", "bool",
@@ -984,11 +1444,97 @@ def _build_default_body(intf: dict) -> dict:
             continue
         if fname in body:
             continue
+        json_name = bf.get("json_name") or fname
+        constraints = bf.get("constraints") or []
+        if constraints:
+            field_constraints[fname] = constraints
+
+        # D7：人工数据契约直接采用（人工确认 > 源码推断 > 机器反馈）
+        if fname in manual_values:
+            body[fname] = manual_values[fname]
+            _record(fname, "manual", guessed=False)
+            if ftype in ("array", "list") and bf.get("item_fields"):
+                array_item_fields[fname] = bf["item_fields"]
+            continue
+
         if enum_values:
-            body[fname] = enum_values[0]
+            value, source, review = (_pick_enum_value(enum_values, method)
+                                     if _DATA_CONTRACT
+                                     else (enum_values[0], "enum_declared_order", False))
+            body[fname] = value
             enum_fields.add(fname)
+            _record(fname, source, guessed=review, need_review=review)
+            if ftype in ("array", "list") and bf.get("item_fields"):
+                array_item_fields[fname] = bf["item_fields"]
+            continue
+
+        # D6：外键字段（xxxId）优先收口到 B 档真实数据，不再直接给类型默认值
+        _fk = None
+        if _DATA_CONTRACT and fixtures_out is not None and re.search(r"[Ii]d$", fname):
+            _fk = _DB_FK_MAP.get(_to_snake(fname))
+        if _fk:
+            body[fname] = "${" + fname + "}"
+            fixtures_out.append({
+                "name": fname,
+                "tier": "B",
+                "source": "db",
+                "required": True,
+                "query": (f"SELECT {_sanitize_sql_ident(_fk.get('ref_column'))} AS val "
+                          f"FROM {_sanitize_sql_ident(_fk.get('ref_table'))} LIMIT 1"),
+                "column": "val",
+            })
+            _record(fname, "db", guessed=False)
+            if precheck_out is not None:
+                precheck_out.append({
+                    "kind": "fk_exists", "field": fname,
+                    "table": _fk.get("ref_table"), "column": _fk.get("ref_column"),
+                })
+            # P0-3: 数组字段的元素结构（嵌套 DTO）单独记录，用于生成非空数组
+            if ftype in ("array", "list") and bf.get("item_fields"):
+                array_item_fields[fname] = bf["item_fields"]
+            continue
+
+        # D1：请求侧约束驱动取值（@Pattern/@Size/@Min/@Max/@Email …）
+        cval = _value_from_constraints(ftype, constraints) if _DATA_CONTRACT else None
+        if cval is not None and cval.get("value") is not None:
+            body[fname] = cval["value"]
+            _record(fname, str(cval.get("source") or "constraint"),
+                    guessed=bool(cval.get("need_review")),
+                    need_review=bool(cval.get("need_review")))
+        elif cval is not None and cval.get("need_review"):
+            # 约束无法构造出合法样例（如复杂正则）→ 先给类型默认，标 need_review
+            body[fname] = _default_val_for_type(ftype)
+            _record(fname, str(cval.get("source") or "constraint_unresolved"),
+                    guessed=True, need_review=True)
+        # D6/D8：约束也给不出值时，外键字段不得静默回退类型默认值。
+        # 开启 --fk-needs-input 时改标 unresolved 交 needs_input 门控（请求不发送，需人工补数）；
+        # 未开启时保持历史取值，但把"无证据"记入 provenance 供 review_queue 收口。
+        # fixtures_out 为 None 表示该生成路径不支持场景级 fixture（如 pairwise 组合），
+        # 此时无法给真实值也不宜整步阻断。
+        elif _DATA_CONTRACT and re.search(r"[Ii]d$", fname):
+            if _FK_NEEDS_INPUT and fk_unresolved_out is not None and fixtures_out is not None:
+                key = _fk_input_key(intf, fname)
+                body[fname] = "${user_input:" + key + "}"
+                _record(fname, "fk_unresolved", guessed=False, need_review=True)
+                fk_unresolved_out.append({
+                    "field": fname, "input_key": key, "location": "body",
+                    "reason": "外键字段无可信来源（未配 --flow-db 或未探测到映射）",
+                })
+            else:
+                body[fname] = _default_val_for_type(ftype)
+                _record(fname, "fk_unresolved_default", guessed=True, need_review=True)
         else:
             body[fname] = _default_val_for_type(ftype)
+            _record(fname, "type_default", guessed=True)
+
+        # D8：唯一键字段发请求前先自检"是否已存在"，避免撞唯一索引产生 409 假失败
+        if (_DATA_CONTRACT and precheck_out is not None
+                and unique_cols and fname.lower() in unique_cols):
+            table = ((intf.get("db") or {}).get("tables_touched") or [""])[0]
+            precheck_out.append({
+                "kind": "unique_absent", "field": fname,
+                "table": table, "column": fname,
+            })
         # P0-3: 数组字段的元素结构（嵌套 DTO）单独记录，用于生成非空数组
         if ftype in ("array", "list") and bf.get("item_fields"):
             array_item_fields[fname] = bf["item_fields"]
@@ -1042,18 +1588,35 @@ def _build_default_body(intf: dict) -> dict:
         # 不能被字符串语义默认值覆盖成 test${rand4}（那会触发 JSON 解析/枚举校验失败）。
         if k in enum_fields:
             continue
+        # 已是显式占位符（外部 fixture / 人工契约 / 约束样例）→ 不再被语义默认值覆盖
+        if isinstance(v, str) and v.startswith("${") and v.endswith("}"):
+            continue
         kl = k.lower()
+        # D2：落在唯一索引上的字段用高熵值（run_uuid），避免同一唯一索引反复执行偶发冲突
+        if (_DATA_CONTRACT and kl in unique_cols and isinstance(v, str)
+                and not str(v).startswith("${")):
+            limit = _max_len_from_constraints(field_constraints.get(k) or [])
+            token = "u_${run_uuid}"
+            if limit is not None and limit < len(token):
+                token = ("u_${rand8}" if limit >= 3 else "${rand4}")
+            body[k] = token
+            _record(k, "unique_key", guessed=False)
+            continue
         if kl in _credential_map:
             body[k] = _credential_map[kl]
+            _record(k, "preset", guessed=False)
         elif kl in _field_defaults:
             body[k] = _field_defaults[kl]
+            _record(k, "semantic", guessed=True)
         elif isinstance(v, str):
             for pat, dv in _semantic_defaults:
                 if pat.search(kl):
                     body[k] = dv
+                    _record(k, "semantic", guessed=True)
                     break
             else:
                 body[k] = "test" + "${rand4}"
+                _record(k, "random", guessed=True)
 
     # P0-3: 数组字段（如 xxx.items）默认为空列表会触发 @NotEmpty 校验失败。
     # 优先按嵌套 DTO 的 item_fields 生成元素；否则把同 body 中的标量字段收进元素。
@@ -1082,6 +1645,17 @@ def _build_default_body(intf: dict) -> dict:
         if not elem:
             elem = {"id": 1}
         body[k] = [elem]
+
+    # D5：同 DTO 内可机械判定的配对关系（时间区间 / 金额 = 单价 × 数量）
+    if _DATA_CONTRACT and body:
+        _candidates = _apply_cross_field_consistency(body, provenance)
+        # 断言引擎暂不支持算术，候选不能当断言执行；写入场景留痕，交人工确认后再升级
+        if consistency_out is not None and _candidates:
+            consistency_out.extend(_candidates)
+
+    # D3：值来源留痕（能否回答"为什么是这个值"）
+    if provenance_out is not None and provenance:
+        provenance_out.extend(provenance.values())
 
     return body
 
@@ -1169,8 +1743,13 @@ def generate_pairwise_scenarios(interfaces: list[dict], registry: dict, odg: dic
 
 
 def _build_pairwise_steps(intf: dict, registry: dict, idx_offset: int = 0,
-                          role_to_auth_ref: dict[str, str] | None = None) -> list[dict]:
-    """P0-4: 用 pairwise 组合生成多个步骤；无足够参数时返回单步骤。"""
+                          role_to_auth_ref: dict[str, str] | None = None,
+                          fixtures_out: list[dict] | None = None) -> list[dict]:
+    """P0-4: 用 pairwise 组合生成多个步骤；无足够参数时返回单步骤。
+
+    fixtures_out 与主链路同口径：外键收口到 B 档真实数据时由调用方统一声明到场景级
+    fixtures；同时作为"该路径支持 fixture"的信号，决定未解析外键是否走 needs_input。
+    """
     steps = []
     params = None
     if load_params_from_registry and generate_pairwise:
@@ -1181,21 +1760,24 @@ def _build_pairwise_steps(intf: dict, registry: dict, idx_offset: int = 0,
         except ValueError:
             combos = []
         for ci, combo in enumerate(combos[:20]):  # 限制每个接口最多 20 个组合
-            step = _build_step(intf, "auto_token", registry, idx_offset + ci, role_to_auth_ref)
+            step = _build_step(intf, "auto_token", registry, idx_offset + ci,
+                               role_to_auth_ref, fixtures_out=fixtures_out)
             # 将 pairwise 组合值注入 body / query
             body = step.get("request", {}).get("body")
             if isinstance(body, dict):
                 for k, v in combo.items():
-                    if k in body:
-                        body[k] = v
-                    else:
-                        body[k] = v
+                    # 未解析外键入参保持 ${user_input:...} 标记，不被组合值覆盖，
+                    # 否则"请求不发送"的阻断语义与实际 body 不一致
+                    if isinstance(body.get(k), str) and body[k].startswith("${user_input:"):
+                        continue
+                    body[k] = v
             step["name"] = f"{intf['controller'].lower()}_{intf['method'].lower()}_pw{ci}"
             step["description"] = f"[pairwise] {intf['method']} {intf['full_path']} combo={combo}"
             step["tags"] = (step.get("tags") or []) + ["pairwise"]
             steps.append(step)
     if not steps:
-        steps.append(_build_step(intf, "auto_token", registry, idx_offset, role_to_auth_ref))
+        steps.append(_build_step(intf, "auto_token", registry, idx_offset,
+                                 role_to_auth_ref, fixtures_out=fixtures_out))
     return steps
 
 
@@ -1255,6 +1837,10 @@ def _inject_resource_prep(intf: dict, steps: list[dict], registry: dict,
                 if not param.lower().endswith("id") or param.lower() == "id":
                     continue
                 if not isinstance(val, (int, str)):
+                    continue
+                # 变量/占位引用（B 档 fixture ${productId}、未解析 ${user_input:...}、
+                # ${ctx:...}）不是臆造 id，交由 fixture/runner 解析，不能在这里删掉
+                if isinstance(val, str) and val.startswith("${") and val.endswith("}"):
                     continue
                 stem = param[:-2].lower()
                 producer = next(
@@ -1404,7 +1990,10 @@ def _build_single_interface_scenario(intf: dict, login_ep: str, registry: dict) 
             variables.append({"name": pname, "value": "1", "strategy": "literal"})
 
     # P0-4: 使用 pairwise 组合生成多步骤（无足够参数时退化为单步骤）
-    steps = _build_pairwise_steps(intf, registry, 0, role_to_auth_ref)
+    # D6：外键收口到 B 档真实数据时，fixture 在场景级统一声明（与主链路同口径）
+    scenario_fixtures: list[dict] = []
+    steps = _build_pairwise_steps(intf, registry, 0, role_to_auth_ref,
+                                  fixtures_out=scenario_fixtures)
     # P0-1: 单接口场景同样需要前置注册，否则 auto_login 用未注册账号登录失败
     prep_steps = _build_prep_steps(auth_flow, [intf], registry)
     if prep_steps:
@@ -1425,6 +2014,8 @@ def _build_single_interface_scenario(intf: dict, login_ep: str, registry: dict) 
         "teardown": {"db_cleanup_after": []},
         "steps": steps,
     }
+    if scenario_fixtures:
+        scenario["fixtures"] = scenario_fixtures
     return scenario
 
 
@@ -1451,6 +2042,9 @@ def main() -> int:
     ap.add_argument("--no-flow", dest="flow", action="store_false",
                     help="关闭 flow 附加阶段（既有产物保持不变）")
     ap.add_argument("--flow-chains", default=None, help="flow_chains.yaml 路径")
+    ap.add_argument("--flow-target", default=None,
+                    help="M1：目标接口（api_id 或 'METHOD /path'），反推依赖链生成 flow 场景"
+                         "（默认关闭；不传则不生成反向链，产物不变）")
     ap.add_argument("--flow-publish", choices=["draft", "auto"], default="draft",
                     help="draft=只产草稿（默认）；auto=人工链直接发布到 scenarios/flow")
     ap.add_argument("--no-flow-candidates", dest="flow_candidates", action="store_false",
@@ -1475,7 +2069,42 @@ def main() -> int:
                     help="flow 试运行环境基址（如 http://127.0.0.1:8080，仅修 binding_failed）")
     ap.add_argument("--no-flow-events", dest="flow_events", action="store_false",
                     default=True, help="关闭 flow_generation_events.jsonl 输出")
+    ap.add_argument("--implicit-rules", dest="implicit_rules", action="store_true",
+                    default=True,
+                    help="A3：用 registry.implicit_constraints 修正断言"
+                         "（如逻辑删除表删除后应为「行仍在、标记置位」）。默认开启")
+    ap.add_argument("--no-implicit-rules", dest="implicit_rules", action="store_false",
+                    help="关闭隐式约束修正，恢复历史断言口径")
+    ap.add_argument("--data-contract", dest="data_contract", action="store_true",
+                    default=True,
+                    help="D1~D6：请求取值按约束/枚举语义/唯一键/外键生成，并留痕值来源（默认开启）")
+    ap.add_argument("--no-data-contract", dest="data_contract", action="store_false",
+                    help="关闭数据契约生成，恢复历史取值口径（字段值为类型默认/语义猜测）")
+    ap.add_argument("--fk-needs-input", dest="fk_needs_input", action="store_true",
+                    default=False,
+                    help="D6/D8：外键字段无证据可解析时不再回退类型默认值，改标 unresolved "
+                         "交 needs_input 门控（该步默认不发送，需人工补数；默认关闭）")
     args = ap.parse_args()
+
+    global _IMPLICIT_RULES, _DATA_CONTRACT, _FK_NEEDS_INPUT
+    _IMPLICIT_RULES = args.implicit_rules
+    _DATA_CONTRACT = args.data_contract
+    _FK_NEEDS_INPUT = args.fk_needs_input
+    # D6：仅在提供 --flow-db 且可 introspect 时加载外键映射；不可用则完全保持原行为
+    if _DATA_CONTRACT and args.flow_db:
+        try:
+            from db_schema import introspect, load_db_config
+            _schema = introspect(load_db_config(args.flow_db))
+            if _schema.get("status") == "ok":
+                for _tinfo in (_schema.get("tables") or {}).values():
+                    for _fk in (_tinfo.get("fks") or []):
+                        _col = str(_fk.get("column") or "").lower()
+                        if _col and _col not in _DB_FK_MAP:
+                            _DB_FK_MAP[_col] = {"ref_table": _fk.get("ref_table"),
+                                                "ref_column": _fk.get("ref_column")}
+                log.info("D6 外键映射：%d 列（来源 %s）", len(_DB_FK_MAP), args.flow_db)
+        except Exception as exc:  # 结构读取失败不阻断生成
+            log.warning("D6 外键映射加载失败（保持原取值口径）: %s", exc)
 
     out_dir = Path(args.output)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1589,6 +2218,7 @@ def main() -> int:
                 relations_enabled=args.relations_enabled,
                 sql_columns_enabled=args.sql_columns,
                 db_schema_enabled=args.db_schema,
+                target_ref=args.flow_target,
                 change_context=change_context,
             )
             log.info("✓ flow 阶段: %s", flow_plan.get("summary"))

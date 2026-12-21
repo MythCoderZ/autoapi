@@ -107,6 +107,9 @@ api-interface-detector/
 │   └── security-patterns.md             ← SecurityConfig + JWT 自动发现
 ├── templates/
 │   └── templates.md                     ← knowledge_base.md 输出模板
+├── scripts/
+│   ├── detector.py                      ← 主流程（源码 → api_registry.json）
+│   └── implicit_constraints.py          ← 隐式约束探测（软删除/乐观锁/唯一键/配置默认值/事务·定时·MQ）
 └── checklists/
     ├── completeness-check.md
     └── doubtful-points.md
@@ -147,6 +150,8 @@ Detector ──► api_registry.json ──► api-impact-analyzer ──► odg
 |------|------|
 | `--feedback feedback.json` | 回灌 runner 执行反馈：Wilson 下界 ≥0.6 且 attempts≥5 的边晋升，明确依赖失败的边剪枝 |
 | `--frontend <path>` | 扫描前端 then/条件分支/await 序列，映射到后端 api_id 后作为顺序证据 |
+| `--no-implicit-constraints` | 关闭隐式约束探测（默认开启）：软删除/乐观锁/唯一键/配置默认值/事务·定时·MQ，结果写 `registry.implicit_constraints` |
+| `--business-knowledge <path>` | 合并人工确认知识库；条目可选 `layer`（eligibility/ordering/runtime）与 `ordering.sort_detail` 8 列排序细则，不填时产物与历史完全一致 |
 
 ## 链路指标与回归
 

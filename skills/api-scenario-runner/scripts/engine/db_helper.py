@@ -1,6 +1,7 @@
 """DB 辅助 — MySQL/PostgreSQL 连接 + SELECT-only 查询 + SQL 注入防护 + run_db_asserts。"""
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import re
 from typing import Any
@@ -124,15 +125,48 @@ def _sanitize_identifier(name: str) -> str:
     return name
 
 
+def _resolve_anchor_value(anchor: dict, vars_pool: VariablesPool) -> tuple[Any, str]:
+    """Z2：解析锚定值（本次链路刚产生的上游数据），返回 (值, 失败原因)。
+
+    仅允许引用当前步骤之前的 producer（与字段映射「仅上游可作来源」同口径）：
+    1) from_field 命中变量池中的同名变量（上游 step 的 extract 产出）；
+    2) 否则按 `${ctx:<from_step>:<from_field>}` 取跨步骤上下文。
+    """
+    from_step = str(anchor.get("from_step") or anchor.get("step") or "")
+    from_field = str(anchor.get("from_field") or anchor.get("field") or "")
+    if not from_field:
+        return None, "anchor 缺少 from_field（无法锚定本次链路数据）"
+    if vars_pool.has(from_field):
+        return vars_pool.get(from_field), ""
+    if from_step:
+        ref = "${ctx:%s:%s}" % (from_step, from_field)
+        value = vars_pool.resolve(ref)
+        if value is not None and "$" not in str(value):
+            return value, ""
+    return None, f"锚定值未解析（from_step={from_step or '-'}, from_field={from_field}）"
+
+
 def run_db_asserts(db_helper: DbHelper, db_asserts: list[dict] | None, vars_pool: VariablesPool) -> list[dict]:
+    """数据侧断言：三态记账（verified / unavailable / failed）。
+
+    Z1：DB 取证不可用（未连库/驱动缺失/锚定值未解析）一律记 unavailable，
+    不再打 passed=True，避免"声明了 db_asserts 却查不了库"仍算通过。
+    Z2：断言可带 `anchor`（上游 producer 主键/时间窗），用锚定值做 WHERE，
+    期望值只参与列值比对，避免"用期望值查期望值"命中历史残留数据。
+    """
     results: list[dict] = []
     if not db_asserts:
         return results
     if not db_helper.connect():
         for da in db_asserts:
-            results.append({"type": "db", "table": da.get("table"), "passed": True,
-                           "skipped": True, "details": "DB 未连接, 自动跳过"})
+            results.append({"type": "db", "table": da.get("table"), "passed": False,
+                           "skipped": True, "state": "unavailable",
+                           "details": "DB 未连接，数据侧取证不可用（不计入通过）"})
         return results
+
+    # Z2：仅当本步骤显式声明了 anchor 才输出锚定相关字段，老场景产物字节级不变
+    anchor_mode = any(isinstance(da, dict) and isinstance(da.get("anchor"), dict)
+                      and da.get("anchor") for da in db_asserts)
 
     for da in db_asserts:
         table = _sanitize_identifier(da.get("table", ""))
@@ -144,31 +178,70 @@ def run_db_asserts(db_helper: DbHelper, db_asserts: list[dict] | None, vars_pool
         query_params_raw = da.get("query_params")
         query_params = vars_pool.resolve(query_params_raw) if query_params_raw else None
 
+        # Z2：锚定（可选）。显式声明 query 的自定义 SQL 不参与锚定改写。
+        anchor = da.get("anchor") if isinstance(da.get("anchor"), dict) else None
+        anchor_value = None
+        anchor_error = ""
+        anchor_column = ""
+        window_column = ""
+        window_seconds = 0
+        if anchor:
+            anchor_column = _sanitize_identifier(anchor.get("column") or "id")
+            window_column = _sanitize_identifier(anchor.get("time_column") or "")
+            anchor_value, anchor_error = _resolve_anchor_value(anchor, vars_pool)
+            try:
+                window_seconds = int(anchor.get("window_seconds") or 0)
+            except (TypeError, ValueError):
+                window_seconds = 0
+            if not query and not anchor_column:
+                anchor_error = anchor_error or "anchor.column 标识符不合法 (SQL 注入防护)"
+        use_anchor = bool(anchor) and not anchor_error and not query
+        if anchor_error:
+            results.append({"type": "db", "table": table, "passed": False,
+                            "state": "unavailable", "skipped": True,
+                            "details": anchor_error})
+            continue
+
         if query:
             sql = vars_pool.resolve(query)
         else:
             if not table:
                 results.append({"type": "db", "table": "", "passed": False,
+                               "state": "failed",
                                "details": "table 标识符不合法 (SQL 注入防护)"})
                 continue
             if operator in ("exists", "not_exists"):
                 sql = f"SELECT COUNT(*) AS cnt FROM {table}"
                 col = column or "id"
-                if col:
+                if use_anchor:
+                    sql += f" WHERE {anchor_column} = %s"
+                elif col:
                     sql += f" WHERE {col} = %s"
             elif operator in ("count_eq", "count_gt", "count_lt"):
                 sql = f"SELECT COUNT(*) AS cnt FROM {table}"
+                if use_anchor:
+                    sql += f" WHERE {anchor_column} = %s"
             elif operator in ("eq", "ne", "contains"):
                 col = column or "id"
                 if not col:
                     results.append({"type": "db", "table": table, "passed": False,
+                                   "state": "failed",
                                    "details": "column 标识符不合法 (SQL 注入防护)"})
                     continue
-                sql = f"SELECT {col} AS val FROM {table} WHERE {col} = %s LIMIT 1"
+                # Z2：带锚定时 WHERE 用锚定值（上游 producer 主键），期望值只比对列值
+                where_col = anchor_column if use_anchor else col
+                sql = f"SELECT {col} AS val FROM {table} WHERE {where_col} = %s LIMIT 1"
             else:
                 sql = f"SELECT * FROM {table} LIMIT 1"
+            if use_anchor and window_column and window_seconds > 0 and " WHERE " in sql:
+                sql += f" AND {window_column} >= %s"
 
-        if query_params is not None:
+        if use_anchor:
+            params = (anchor_value,)
+            if window_column and window_seconds > 0 and " WHERE " in sql and " >= %s" in sql:
+                params = (anchor_value,
+                          dt.datetime.now() - dt.timedelta(seconds=window_seconds))
+        elif query_params is not None:
             params = tuple(query_params) if isinstance(query_params, (list, tuple)) else (query_params,)
         else:
             if query:
@@ -194,12 +267,14 @@ def run_db_asserts(db_helper: DbHelper, db_asserts: list[dict] | None, vars_pool
                 passed = actual_val > expect
             elif operator == "count_lt":
                 passed = actual_val < expect
-        elif operator == "exists":
-            passed = len(rows) > 0
-            actual_val = len(rows)
-        elif operator == "not_exists":
-            passed = len(rows) == 0
-            actual_val = len(rows)
+        elif operator in ("exists", "not_exists"):
+            # COUNT(*) 查询恒返回一行，必须用 cnt 判定存在性，否则 exists 恒真、
+            # not_exists 恒假（都是没有取证依据的假结论）。
+            if rows and "cnt" in rows[0]:
+                actual_val = int(rows[0].get("cnt") or 0)
+            else:
+                actual_val = len(rows)
+            passed = actual_val > 0 if operator == "exists" else actual_val == 0
         elif operator in ("eq", "ne", "contains"):
             val_col = "val"
             if rows:
@@ -211,8 +286,16 @@ def run_db_asserts(db_helper: DbHelper, db_asserts: list[dict] | None, vars_pool
             elif operator == "contains":
                 passed = expect in str(actual_val) if actual_val is not None else False
 
-        results.append({"type": "db", "table": table, "operator": operator,
-                       "passed": passed, "actual": actual_val, "expected": expect,
-                       "details": details or f"DB {operator} on {table}",
-                       "skipped": False})
+        entry = {"type": "db", "table": table, "operator": operator,
+                 "passed": passed, "actual": actual_val, "expected": expect,
+                 "details": details or f"DB {operator} on {table}",
+                 "skipped": False,
+                 # Z1：三态记账，verified 才算取证成立（unavailable 见上方分支）
+                 "state": "verified" if passed else "failed"}
+        if anchor_mode:
+            entry["anchored"] = bool(use_anchor)
+            if not use_anchor:
+                # Z2：仅按期望值匹配属弱证据，单独记账，不直接判 failed
+                entry["evidence_strength"] = "weak"
+        results.append(entry)
     return results

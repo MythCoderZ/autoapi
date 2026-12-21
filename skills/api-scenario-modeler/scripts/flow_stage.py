@@ -20,8 +20,8 @@ from typing import Any
 
 import yaml
 
-from flow_chain import (build_candidates, load_flow_chains, resolve_interface,
-                        write_candidates)
+from flow_chain import (build_candidates, build_reverse_chain, load_flow_chains,
+                        resolve_interface, write_candidates)
 from flow_case_builder import (build_flow_scenario, make_anchor_variant,
                                make_branch_variants)
 from flow_data import (load_flow_data, load_har_sequences, load_samples,
@@ -128,10 +128,12 @@ def _cleanup_plan(plan: dict, registry: dict, interfaces: list[dict]) -> list[di
         if a in tables and b in tables and b not in children.get(a, set()):
             children.setdefault(a, set()).add(b)
             indeg[b] = indeg.get(b, 0) + 1
-    queue = [t for t in tables if indeg.get(t, 0) == 0]
+    # 初始入度为 0 的表按字典序入队，并保持先进先出：
+    # tables 是 set，直接迭代会随哈希种子变化，导致同一份输入多次运行顺序不同。
+    queue = sorted(t for t in tables if indeg.get(t, 0) == 0)
     order: list[str] = []
     while queue:
-        t = queue.pop()
+        t = queue.pop(0)
         order.append(t)
         for ch in sorted(children.get(t, set())):
             indeg[ch] -= 1
@@ -217,6 +219,7 @@ def run_flow_stage(registry: dict, odg: dict, out_dir: Path, *,
                    relations_enabled: bool = True,
                    sql_columns_enabled: bool = True,
                    db_schema_enabled: bool = True,
+                   target_ref: str | None = None,
                    change_context: dict | None = None) -> dict:
     out_dir = Path(out_dir)
     events = _Events(out_dir / "flow_generation_events.jsonl", events_enabled)
@@ -396,6 +399,66 @@ def run_flow_stage(registry: dict, odg: dict, out_dir: Path, *,
             plan["chains"].append(entry)
             plan["user_input_required"].extend(entry.get("unresolved") or [])
 
+    # ── M1：反向编排（仅 --flow-target 显式开启；默认不生成任何 flow 产物） ──
+    if target_ref:
+        try:
+            reverse = build_reverse_chain(registry, target_ref)
+        except Exception as exc:  # 非阻断辅助能力：失败无感
+            reverse = None
+            plan["warnings"].append(f"反向编排失败（已降级）: {exc}")
+        if not reverse:
+            plan["warnings"].append(
+                f"目标接口 {target_ref} 无法反推出依赖链（未解析或无可达上游），已跳过")
+            events.add("reverse", f"反向编排跳过: {target_ref}", target=target_ref)
+        else:
+            step_interfaces, ambiguous = _resolve_chain(reverse, interfaces, events)
+            if not step_interfaces:
+                plan["warnings"].append("反向链存在无法解析的接口，已跳过")
+            else:
+                write_candidates([reverse], out_dir / "flow_candidates")
+                resolution = resolve_values(step_interfaces, registry, samples,
+                                            data_values, db_config)
+                plan.setdefault("data_resolutions", []).extend(
+                    resolution["data_resolutions"])
+                _merge_stats(plan.setdefault("data_stats", {}), resolution["stats"])
+                inference = infer_bindings(step_interfaces, registry, samples, relations,
+                                           resolution["resolutions"])
+                _precipitate_relations(inference, step_interfaces, relations)
+                scenario, entry = build_flow_scenario(
+                    reverse, step_interfaces, registry, odg, inference,
+                    data_values, table_meta)
+                sid = scenario["scenario_id"]
+                draft_path = out_dir / "flow_drafts" / f"{sid}.yaml"
+                _write_yaml(draft_path, scenario)
+                entry.update({"draft_path": str(draft_path), "ambiguous": ambiguous})
+                if ambiguous:
+                    # 歧义接口必须人工选择，禁止自动发布（与既有链同口径）
+                    entry.update({"status": "needs_review", "scenario_path": "",
+                                  "review_reason": "ambiguous_interface"})
+                    plan["warnings"].append("反向链接口匹配歧义，已阻断发布，仅保留草稿")
+                else:
+                    pub_path = out_dir / "scenarios" / "flow" / f"{sid}.yaml"
+                    _write_yaml(pub_path, scenario)
+                    entry.update({"status": "published", "scenario_path": str(pub_path)})
+                plan["chains"].append(entry)
+                plan["user_input_required"].extend(entry.get("unresolved") or [])
+                plan["reverse_chain"] = {
+                    "target": reverse.get("target_api"),
+                    "chain_id": reverse.get("id"),
+                    "steps": [i.get("id") for i in step_interfaces],
+                    "dependencies": reverse.get("dependencies") or [],
+                    "unresolved_required": reverse.get("unresolved_required") or [],
+                    "scenario_id": sid,
+                    "scenario_path": entry.get("scenario_path") or "",
+                }
+                for item in reverse.get("unresolved_required") or []:
+                    plan["warnings"].append(
+                        "反向链必需参数无来源（不填默认值）: "
+                        f"{item.get('api_id')} {item.get('location')}.{item.get('param')}")
+                events.add("reverse", f"反向编排完成: {reverse.get('target_api')}",
+                           steps=len(step_interfaces),
+                           unresolved=len(reverse.get("unresolved_required") or []))
+
     # ── P2：HAR 真实调用顺序候选链（只产 draft） ──
     try:
         sequences = load_har_sequences(*samples_paths, out_dir / "samples",
@@ -450,7 +513,8 @@ def run_flow_stage(registry: dict, odg: dict, out_dir: Path, *,
             unique_unresolved.append(item)
     plan["user_input_required"] = unique_unresolved
 
-    total = {"bound": 0, "need_review": 0, "user_input_required": 0}
+    total = {"bound": 0, "need_review": 0, "user_input_required": 0,
+             "value_fingerprint": 0}
     for entry in plan["chains"]:
         for k in total:
             total[k] += int((entry.get("summary") or {}).get(k, 0))

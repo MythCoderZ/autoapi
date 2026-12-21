@@ -16,7 +16,9 @@ from .assertion_engine import (
     run_schema_assertion,
 )
 from .extractor import extract_vars
-from .step_executor import execute_step
+from .step_executor import execute_step, RequestThrottle, configure_throttle, current_throttle
+from .preflight_lint import lint_scenario as preflight_lint_scenario
+from .output_lock import OutputLock, OutputLockError
 from .jsonpath_engine import jsonpath_get
 from .security_check import _env_safety_check, _step_safety_check
 from .oracle_learner import OracleKnowledge, StatusLearner, JsonPathLearner, HeaderLearner
@@ -56,6 +58,12 @@ __all__ = [
     "DbHelper",
     "run_db_asserts",
     "execute_step",
+    "RequestThrottle",
+    "configure_throttle",
+    "current_throttle",
+    "preflight_lint_scenario",
+    "OutputLock",
+    "OutputLockError",
     "extract_vars",
     "jsonpath_get",
     "run_status_assertion",

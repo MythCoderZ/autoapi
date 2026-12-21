@@ -274,6 +274,11 @@ def _is_secret(name: str) -> bool:
     return any(h in low for h in _SECRET_HINTS)
 
 
+def _is_redacted_value(value: Any) -> bool:
+    """脱敏占位值（redact.fingerprint 产物）不得当作真实取值使用。"""
+    return isinstance(value, str) and value.startswith("***redacted(")
+
+
 def _open_db(dsn: str):
     """返回 (conn, dialect)；无法连接/驱动缺失返回 (None, reason)。"""
     dsn = str(dsn or "").strip()
@@ -483,6 +488,9 @@ def resolve_values(step_interfaces: list[dict], registry: dict,
                     if name in data_values or f"{idx}_{name}" in data_values:
                         continue
                     value = sample_value(intf, loc, name)
+                    if _is_redacted_value(value):
+                        # 脱敏占位不得注入请求，退回枚举/模板/未解析
+                        value = None
                     if value not in (None, "", [], {}):
                         record(idx, loc, name, value, "sample",
                                f"sample:{normalize_path(intf.get('full_path') or '')}",

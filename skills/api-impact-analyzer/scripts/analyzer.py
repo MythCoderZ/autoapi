@@ -752,6 +752,7 @@ NEGATIVE_RULE_LIB = {
         {"code": "N1_001", "desc": "缺失必填 body 字段", "expected": 400},
         {"code": "N1_002", "desc": "path 参数非法值", "expected": 400},
         {"code": "N1_003", "desc": "query 参数缺失/非法", "expected": 400},
+        {"code": "N1_004", "desc": "必填字段空串/空白串（@NotBlank/@NotEmpty）", "expected": 400},
     ]},
     "N2": {"name": "鉴权安全", "rules": [
         # P2-2: 显式 is_auth_rule 元数据（解耦字符串前缀耦合）。N2 类规则需「无合法

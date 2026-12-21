@@ -41,12 +41,12 @@
     {
       "id": "git_repo_path",
       "required": false,
-      "description": "change_driven 模式: Git 仓库本地路径（默认 = backend_path），用于 collect_change_context.py 执行 git 命令"
+      "description": "change_driven 模式: Git 仓库本地路径（默认 = backend_path），用于 analyzer.py 解析 git diff 与调用图扫描"
     },
     {
       "id": "change_context_path",
       "required": false,
-      "description": "change_driven 模式: analyze-change-test-scope 产出的 change_context.json 路径（含 changed_symbols/api_references/lightweight_call_graph）。提供则跳过 impact-analyzer 内部的 git diff 解析，直接用结构化上下文"
+      "description": "change_driven 模式: 已有的 change_context.json 路径（schema 同 impact step 产出，含 changed_symbols/api_references/lightweight_call_graph）。提供则跳过 impact-analyzer 内部的 git diff 解析，直接用结构化上下文；与 git_diff_range 二选一即可"
     },
     {
       "id": "focus_files",
