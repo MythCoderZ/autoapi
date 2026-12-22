@@ -152,9 +152,12 @@ R12 自检放在 flow 阶段之后，`business_acceptance.ready` 才能识别已
 
 **证据纪律（不编造）**：① `db_asserts.where` 里的 `${var}` 仅在 step 有 `consumes_context`
 上游产出时补 `anchor`（`_attach_db_assert_anchors`），literal / `where:null` 保持 fail closed，
-不伪造锚点；② 自动链里 `param_flows` 无上游边的路径参数（如 pay/cancel 的 `${id}`）保留
+不伪造锚点；② 创建型 INSERT 断言（`where:null`）在三重 detector 证据齐备时补「本次响应主键自锚」
+（`_attach_insert_db_assert_evidence`：本接口有 INSERT trace + 同表 UPDATE/DELETE 有主键 path_param
++ 响应 DTO 有对应字段 → 生成 `extract:$.data.<pk>` + `anchor.from_field`，变量名带表名前缀防撞），
+证据不齐保持 fail closed；③ 自动链里 `param_flows` 无上游边的路径参数（如 pay/cancel 的 `${id}`）保留
 literal 默认值，并在场景的 `evidence_gaps` 显式标注，供人工确认或种子数据替换；
-③ 已注入的 `${ctx:...}` 引用内部的路径参数不会被二次替换为嵌套 ctx（非法引用）。
+④ 已注入的 `${ctx:...}` 引用内部的路径参数不会被二次替换为嵌套 ctx（非法引用）。
 
 ## 推导规则清单
 

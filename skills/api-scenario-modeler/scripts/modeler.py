@@ -651,6 +651,137 @@ def _attach_db_assert_anchors(steps: list[dict]) -> dict:
     return {"anchored": anchored}
 
 
+def _infer_insert_pk_evidence(registry: dict) -> dict:
+    """从 detector 既有证据推断「表 → 主键列」候选集，供 INSERT 断言补锚。
+
+    证据门槛（缺一不可，全部来自 detector 真实证据，非臆造）：
+      1) 至少有一个 UPDATE/DELETE 接口对该表有非 path_inference 的 DB trace，
+         且其 path_params 给出主键列名（如 {id} → id）；
+      2) 待补锚的创建型接口自身对该表有非 path_inference 的 INSERT trace；
+      3) 该创建型接口的响应 DTO body_fields 里存在「同名主键字段」
+         （json_name == 主键列，或 <entity>Id 归一到主键列）。
+
+    返回 {table: {"columns": [col,...], "by_id": {接口id: 接口}}}；只做证据归集，
+    不修改任何场景数据。证据不齐时调用方保持 fail closed。
+    """
+    interfaces = [i for i in (registry or {}).get("interfaces", []) if isinstance(i, dict)]
+    table_columns: dict[str, set] = {}
+    for intf in interfaces:
+        for op in (intf.get("db", {}).get("tables_touched") or []):
+            if not isinstance(op, dict) or op.get("via") == "path_inference":
+                continue
+            if str(op.get("operation", "")).upper() not in ("UPDATE", "DELETE"):
+                continue
+            tbl = str(op.get("table", ""))
+            if not tbl:
+                continue
+            for pp in (intf.get("request", {}).get("path_params") or []):
+                name = pp.get("name") if isinstance(pp, dict) else str(pp)
+                if name:
+                    table_columns.setdefault(tbl, set()).add(str(name))
+    return {
+        tbl: {"columns": sorted(cols), "by_id": {str(i.get("id", "")): i for i in interfaces}}
+        for tbl, cols in table_columns.items()
+    }
+
+
+def _insert_pk_candidate_field(intf: dict, columns: set[str]) -> tuple[str, str]:
+    """在响应 DTO 字段里找与主键列对应的字段，返回 (json_name, column)。
+
+    只认 detector 已解析的 body_fields：精确同名优先；<entity>Id 归一到
+    「id」列次之。找不到返回 ("", "")，调用方保持 fail closed。
+    """
+    fields = (intf.get("response") or {}).get("body_fields") or []
+    lower_cols = {c.lower(): c for c in columns}
+    for f in fields:
+        if not isinstance(f, dict):
+            continue
+        jn = str(f.get("json_name") or f.get("name") or "")
+        if not jn or f.get("ignored"):
+            continue
+        if jn in columns:
+            return jn, jn
+        low = jn.lower()
+        if low.endswith("id") and low[:-2] in lower_cols:
+            return jn, lower_cols[low[:-2]]
+    return "", ""
+
+
+def _attach_insert_db_assert_evidence(steps: list[dict], registry: dict) -> dict:
+    """为 INSERT 型 db_assert（where:null）补「本次链路自锚」证据。
+
+    创建型接口执行后，响应 DTO 里的主键字段（如 $.data.id）被 extract 注入
+    变量池；把该变量作为 db_assert 的 anchor.from_field，runner 的 R2 即可
+    用本次真实创建出的 id 查库验证 exists，而不是扫全表或拿历史残留。
+
+    **只有证据齐备才补**：接口自身有 INSERT trace + 同表有 UPDATE/DELETE 的
+    主键 path_param + 响应 DTO 有对应字段。证据不齐保持原样（fail closed）。
+    变量名带表名前缀避免与 path param 的 `id` 撞名。
+    """
+    if not steps or not registry:
+        return {"anchored": 0, "skipped": 0}
+    evidence = _infer_insert_pk_evidence(registry)
+    if not evidence:
+        return {"anchored": 0, "skipped": 0}
+    data_field = str((registry.get("response_format") or {}).get("data_field") or "data")
+    anchored = 0
+    skipped = 0
+    for step in steps:
+        intf_id = str(step.get("_api_id") or "")
+        extracts = step.get("extract") or []
+        for da in step.get("db_asserts") or []:
+            if not isinstance(da, dict) or da.get("anchor") or da.get("query"):
+                continue
+            if str(da.get("operator")) != "exists" or da.get("where") not in (None, ""):
+                continue
+            table = str(da.get("table") or "")
+            ev = evidence.get(table)
+            if not ev:
+                skipped += 1
+                continue
+            intf = ev["by_id"].get(intf_id)
+            if not intf:
+                skipped += 1
+                continue
+            # 证据1：本接口对该表有真实 INSERT trace（非路径臆测）
+            has_insert = any(
+                isinstance(o, dict) and str(o.get("table")) == table
+                and str(o.get("operation", "")).upper() == "INSERT"
+                and o.get("via") != "path_inference"
+                for o in (intf.get("db", {}).get("tables_touched") or [])
+            )
+            if not has_insert:
+                skipped += 1
+                continue
+            # 证据2+3：响应 DTO 字段命中同表主键列
+            json_name, column = _insert_pk_candidate_field(intf, set(ev["columns"]))
+            if not json_name:
+                skipped += 1
+                continue
+            var = re.sub(r"[^A-Za-z0-9_]", "_", f"created_{table}_{column}")
+            # 变量名去重：同名已存在（多表同列或重复注入）时不再追加
+            if any(isinstance(e, dict) and str(e.get("name")) == var for e in extracts):
+                skipped += 1
+                continue
+            extracts.append({
+                "name": var,
+                "source": "body",
+                "jsonpath": f"$.{data_field}.{json_name}",
+                "required": False,
+                "description": f"证据驱动：{table} 创建响应主键 {json_name}，用于 DB 断言自锚",
+            })
+            step["extract"] = extracts
+            da["anchor"] = {
+                "from_field": var,
+                "column": column,
+                "anchor_kind": "self_response_pk",
+                "evidence": f"INSERT trace + sibling UPDATE/DELETE path_param + response.body_fields.{json_name}",
+            }
+            da["where"] = f"{column} = ${{{var}}}"
+            anchored += 1
+    return {"anchored": anchored, "skipped": skipped}
+
+
 def _guess_response_field(consumer_param: str, response_field: str) -> str:
     """P0-7: 根据 consumer 参数名推断更可能的响应字段（如 addressId → data.id）。"""
     if not consumer_param:
@@ -839,6 +970,10 @@ def _build_scenario_yaml(scenario_id: str, description: str, priority: str,
     # 必须在 context_refs + resource_prep 之后调用，才能看到完整绑定；
     # 无上游产出的 literal where 保持 fail closed，不伪造 anchor。
     _attach_db_assert_anchors(steps)
+    # 创建型 INSERT 断言自锚：响应 DTO 主键 → extract → db_assert.anchor。
+    # 证据不齐（无 INSERT trace / 无同表主键 path_param / 无响应字段）保持
+    # where:null，runner R2 继续 fail closed，不编造锚点。
+    _attach_insert_db_assert_evidence(steps, registry)
 
     # P1-3: 只在能定位主键/唯一键时生成带 WHERE 的清理语句
     db_cleanup_before = _build_db_cleanup(interfaces, registry)
