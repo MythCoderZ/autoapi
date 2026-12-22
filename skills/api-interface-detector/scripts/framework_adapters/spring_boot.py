@@ -5,10 +5,13 @@
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
 from . import EndpointInfo, FrameworkAdapter
+
+log = logging.getLogger("framework.spring_boot")
 
 
 _SPRING_BOOT_SIGNATURES = [
@@ -36,7 +39,8 @@ class SpringBootAdapter(FrameworkAdapter):
             try:
                 with open(fp, encoding="utf-8", errors="ignore") as f:
                     text = f.read()
-            except Exception:
+            except Exception as exc:  # L5：读取失败跳过该文件，但留痕
+                log.debug("读取文件失败，跳过 %s: %s", fp, exc)
                 continue
             total += 1
             for sig in _SPRING_BOOT_SIGNATURES:
@@ -69,5 +73,6 @@ def _read_text(fp: str) -> str:
     try:
         with open(fp, encoding="utf-8", errors="ignore") as f:
             return f.read()
-    except Exception:
+    except Exception as exc:  # L5：读取失败按空文本处理，但留痕
+        log.debug("读取文件失败，按空文本处理 %s: %s", fp, exc)
         return ""

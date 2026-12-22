@@ -1,8 +1,10 @@
 """变量提取 + 安全条件求值器 + 步骤 loop 展开。"""
 from __future__ import annotations
 
+import ast
 import json
 import logging
+import operator
 import re
 from typing import Any
 
@@ -192,6 +194,57 @@ class ConditionEvaluationError(ValueError):
     """条件表达式无法安全求值。P1-11：调用方应阻断该步骤，而不是默认放行。"""
 
 
+# L4：条件求值改为 AST 白名单解释执行（不再走 eval）——只允许
+# 名称/常量/列表比较/布尔组合/not，属性访问、调用、推导式、下标一律拒绝。
+_ALLOWED_CMP_OPS = {
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+    ast.In: lambda a, b: a in b,
+    ast.NotIn: lambda a, b: a not in b,
+}
+
+
+def _eval_condition_node(node: ast.AST, env: dict) -> Any:
+    """按白名单解释 AST 节点；不在白名单内的语法直接抛 ConditionEvaluationError。"""
+    if isinstance(node, ast.Expression):
+        return _eval_condition_node(node.body, env)
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        if not _ALLOWED_NAME_RE.match(node.id) or node.id not in env:
+            raise ConditionEvaluationError(f"条件表达式引用了不可用变量: {node.id}")
+        return env[node.id]
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return [_eval_condition_node(e, env) for e in node.elts]
+    if isinstance(node, ast.BoolOp):
+        values = [_eval_condition_node(v, env) for v in node.values]
+        return all(values) if isinstance(node.op, ast.And) else any(values)
+    if isinstance(node, ast.UnaryOp):
+        if isinstance(node.op, ast.Not):
+            return not _eval_condition_node(node.operand, env)
+        if isinstance(node.op, ast.USub):
+            value = _eval_condition_node(node.operand, env)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return -value
+    if isinstance(node, ast.Compare):
+        left = _eval_condition_node(node.left, env)
+        for op, comparator in zip(node.ops, node.comparators):
+            fn = _ALLOWED_CMP_OPS.get(type(op))
+            if fn is None:
+                raise ConditionEvaluationError(
+                    f"条件表达式包含不允许的比较运算符: {type(op).__name__}")
+            right = _eval_condition_node(comparator, env)
+            if not fn(left, right):
+                return False
+            left = right
+        return True
+    raise ConditionEvaluationError(f"条件表达式包含不允许的语法: {type(node).__name__}")
+
+
 def _safe_eval_condition(expr: str, context: dict) -> bool:
     if not expr or not isinstance(expr, str):
         return True
@@ -210,20 +263,12 @@ def _safe_eval_condition(expr: str, context: dict) -> bool:
         raise ConditionEvaluationError(f"不支持的条件表达式: {expr}")
 
     try:
-        code = compile(stripped, "<condition>", "eval")
-        for const in code.co_consts:
-            if isinstance(const, str) and ("import" in const or "__" in const):
-                raise ConditionEvaluationError(f"条件表达式包含非法内容: {expr}")
-        for name in code.co_names:
-            if not _ALLOWED_NAME_RE.match(name):
-                raise ConditionEvaluationError(f"条件表达式包含非法标识符: {name}")
-
+        tree = ast.parse(stripped, mode="eval")
         env = {k: v for k, v in context.items() if _ALLOWED_NAME_RE.match(k)}
-        result = eval(code, {"__builtins__": {}}, env)
-        return bool(result)
+        return bool(_eval_condition_node(tree, env))
     except ConditionEvaluationError:
         raise
-    except Exception as exc:  # 求值异常 → fail closed
+    except Exception as exc:  # 解析/求值异常 → fail closed
         raise ConditionEvaluationError(f"条件表达式求值失败: {expr} ({exc})") from exc
 
 

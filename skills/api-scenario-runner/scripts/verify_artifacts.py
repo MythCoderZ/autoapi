@@ -18,7 +18,7 @@
    与 scenarios/steps 逐条求和一致、覆盖率与 id 列表一致）。
 5. rule coverage —— 声明了负向规则却没产出 step、或有 step 却无断言的接口。
 
-退出码：0 = 通过或仅告警（默认）；3 = --strict 且存在 error（报告质量不阻断主流程）。
+退出码：0 = 通过或仅告警；3 = 存在 error（默认阻断，--no-strict 降级为只告警）。
 
 用法:
     python verify_artifacts.py --output pipeline_output --repo project/mid-test-app
@@ -829,8 +829,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--mode", default="full",
                     choices=["full", "functional", "change_driven"])
     ap.add_argument("--audit-output", default=None, help="artifact_audit.json 落盘路径")
-    ap.add_argument("--strict", action="store_true",
-                    help="存在 error 时返回 3（默认只写 artifact_audit.json 告警，不阻断流水线）")
+    ap.add_argument("--strict", dest="strict", action="store_true", default=True,
+                    help="L1：存在 error 时返回 3（默认开启，与 orchestrator 口径一致）")
+    ap.add_argument("--no-strict", dest="strict", action="store_false",
+                    help="降级：只写 artifact_audit.json 告警，不阻断流水线")
     ap.add_argument("--strict-rule-coverage", action="store_true",
                     help="规则/断言追溯存在缺口时返回 3（默认只告警）")
     ap.add_argument("--json", action="store_true", help="stdout 输出完整 JSON")

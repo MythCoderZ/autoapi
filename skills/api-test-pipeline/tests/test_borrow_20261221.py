@@ -122,14 +122,25 @@ class TestDbAssertAnchor:
         assert res[0]["anchored"] is True
         assert res[0]["state"] == "verified"
 
-    def test_without_anchor_sql_is_unchanged(self):
+    def test_without_anchor_sql_is_unchanged_in_legacy_opt_in(self):
+        # R2：默认已改为 fail closed；旧口径只在显式逃生口（require_anchor=False）下保留
         pool = VariablesPool()
         db = _FakeDb(connected=True, rows=[{"val": "PAID"}])
         run_db_asserts(db, [{"table": "orders", "operator": "eq", "column": "status",
-                             "expect": "PAID"}], pool)
+                             "expect": "PAID"}], pool, require_anchor=False)
         sql, params = db.sqls[-1]
         assert sql == "SELECT status AS val FROM orders WHERE status = %s LIMIT 1"
         assert params == ("PAID",)
+
+    def test_without_anchor_is_rejected_by_default(self):
+        pool = VariablesPool()
+        db = _FakeDb(connected=True, rows=[{"val": "PAID"}])
+        res = run_db_asserts(db, [{"table": "orders", "operator": "eq", "column": "status",
+                                   "expect": "PAID"}], pool)
+        assert db.sqls == []
+        assert res[0]["state"] == "unavailable"
+        assert res[0]["anchor_required"] is True
+        assert res[0]["passed"] is False
 
     def test_unresolved_anchor_is_unavailable(self):
         res = run_db_asserts(_FakeDb(connected=True), [{

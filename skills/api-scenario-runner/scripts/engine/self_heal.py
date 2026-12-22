@@ -209,7 +209,8 @@ def execute_step_with_self_heal(step: dict, base_url: str, vars_pool: VariablesP
                                 execute_fn: Callable | None = None,
                                 scenario: dict | None = None,
                                 env_blocked_heuristic: bool = True,
-                                allow_extract_deep_search: bool = False) -> dict:
+                                allow_extract_deep_search: bool = False,
+                                require_db_anchor: bool = True) -> dict:
     """阶段3 入口：包装 execute_step，失败时按 self_heal 配置重试。
 
     execute_fn 供测试注入（默认 execute_step），便于单测验证自愈逻辑而不发真实请求。
@@ -222,6 +223,9 @@ def execute_step_with_self_heal(step: dict, base_url: str, vars_pool: VariablesP
     _env_kw = {} if env_blocked_heuristic else {"env_blocked_heuristic": False}
     if allow_extract_deep_search:
         _env_kw["allow_extract_deep_search"] = True
+    # R2：仅在显式降级（逃生口）时透传，保持注入 execute_fn 的旧签名可用
+    if not require_db_anchor:
+        _env_kw["require_db_anchor"] = False
 
     if not sh:
         # 未声明自愈：走原逻辑，零侵入
@@ -295,7 +299,7 @@ def execute_step_with_self_heal(step: dict, base_url: str, vars_pool: VariablesP
 
         # 重试：每次重新执行整个 step（含 HTTP + 断言）
         report = execute_fn(step, base_url, vars_pool, auth_handler, db_helper,
-                            evidence_kind, phase, failed_producers)
+                            evidence_kind, phase, failed_producers, **_env_kw)
         # 自愈成功仅认「首次即通过」；error/blocked（环境/依赖异常）不视为自愈成功，
         # 否则会把环境故障误判为已修复的脆弱点。
         if report.get("status") == "passed":

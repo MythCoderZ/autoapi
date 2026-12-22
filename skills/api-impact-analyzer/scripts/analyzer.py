@@ -1484,9 +1484,20 @@ def select_method_level_interfaces(
     return [api_id for api_id in ordered_ids if api_id in hit], "method_level", ""
 
 
+def _valid_git_range(git_diff_range: str | None) -> bool:
+    """L3：git revision range 语法校验（挡住以 '-' 开头的值被当成 git 选项）。"""
+    raw = str(git_diff_range or "").strip()
+    if not raw:
+        return False
+    return not raw.startswith("-") and not re.search(r"[\s\x00]", raw)
+
+
 def _git_changed_line_ranges(repo_path: str, git_diff_range: str,
                              file_path: str) -> list[tuple[int, int]] | None:
     """取单个文件的变更行号区间；git 失败返回 None（触发整类回退）。"""
+    if not _valid_git_range(git_diff_range):
+        log.warning("  git range 非法，跳过变更行号定位: %r", git_diff_range)
+        return None
     try:
         r = subprocess.run(
             ["git", "diff", "-U0", git_diff_range, "--", file_path],
@@ -1573,6 +1584,11 @@ def build_change_context(repo_path: str | None, git_diff_range: str | None,
         return ctx
     if not repo_path or not os.path.isdir(repo_path):
         log.warning("  change_driven 模式缺少有效 repo_path → change_context=null")
+        return None
+    # L3：range 先过语法校验，避免以 '-' 开头的值被 git 当成选项（`--` 只能隔离 pathspec）
+    if not _valid_git_range(git_diff_range):
+        log.error("  git range 非法（不得以 '-' 开头或含空白）: %r → change_context=null",
+                  git_diff_range)
         return None
     try:
         result = subprocess.run(
@@ -1803,20 +1819,21 @@ def build_diff_report(registry: dict, prev_registry_path: str | None) -> dict:
 def validate_odg_schema(odg: dict) -> list[str]:
     """按 schemas/odg.schema.json 校验 ODG，返回错误描述列表（空=通过）。
 
-    jsonschema 缺失或 schema 文件不可读时降级为不校验（仅告警），不阻断主流程；
-    校验到漂移时由调用方按 rc=3 阻断，避免 schema 与实现长期两套真相。
+    M6：jsonschema 是硬依赖（见 pyproject.toml）——缺失时不再静默跳过校验，
+    而是返回错误由调用方按 rc=3 阻断，避免「声明校验、实际从不校验」。
+    schema 文件不可读同样 fail closed；校验到漂移时由调用方按 rc=3 阻断。
     """
     try:
         import jsonschema
     except ImportError:
-        log.warning("  jsonschema 未安装 → 跳过 ODG schema 校验")
-        return []
+        log.error("  jsonschema 未安装（硬依赖）→ 无法校验 ODG schema（pip install jsonschema）")
+        return ["<root>: jsonschema 未安装，ODG schema 校验无法执行（硬依赖，fail closed）"]
     schema_path = Path(__file__).resolve().parent.parent / "schemas" / "odg.schema.json"
     try:
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        log.warning("  odg.schema.json 读取失败 → 跳过校验: %s", exc)
-        return []
+        log.error("  odg.schema.json 读取失败 → 无法校验（fail closed）: %s", exc)
+        return [f"<root>: odg.schema.json 不可读（{exc}）"]
     validator = jsonschema.Draft7Validator(schema)
     errors = sorted(validator.iter_errors(odg), key=lambda e: list(e.path))
     return [f"{'/'.join(str(p) for p in e.path) or '<root>'}: {e.message}" for e in errors]

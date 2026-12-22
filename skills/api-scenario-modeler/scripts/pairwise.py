@@ -14,8 +14,11 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import logging
 import sys
 from typing import Any
+
+log = logging.getLogger("pairwise")
 
 
 def _normalize(value: Any) -> str:
@@ -338,7 +341,8 @@ def _compile_covertable_constraint(text: str):
                 return None
             return _eval_dict_if_then(compiled_text, combination)
         return predicate
-    except Exception:
+    except Exception as exc:  # L5：约束无法编译时不剪枝，但留痕
+        log.debug("covertable 约束编译失败（不剪枝）: %r (%s)", text, exc)
         return None
 
 

@@ -4729,6 +4729,12 @@ def main() -> int:
                          args.feedback, len(feedback.get("edges", []) or []))
             except (OSError, json.JSONDecodeError) as exc:
                 log.warning("反馈文件读取失败，忽略 --feedback: %s", exc)
+        if feedback:
+            # M1：feedback 决定边的剪枝/晋升，必须随 registry 一起落盘；
+            # 否则 flow_metrics --snapshot 读不到 _feedback，离线重放永远退化为无剪枝结果。
+            registry["_feedback"] = feedback
+            with open(registry_path, "w", encoding="utf-8") as f:
+                json.dump(registry, f, ensure_ascii=False, indent=2)
 
         chains = _build_business_flow_chains(
             registry.get("interfaces", []),

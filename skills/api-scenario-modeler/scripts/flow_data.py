@@ -254,7 +254,7 @@ def load_har_sequences(*paths: str | None, limit: int = 10) -> list[dict]:
     return sequences
 
 
-_FLOW_DATA_CACHE: dict[str, tuple[float, int, dict]] = {}
+_FLOW_DATA_CACHE: dict[str, tuple[int, int, dict]] = {}
 
 
 def load_flow_data(path: str | None) -> dict[str, Any]:
@@ -274,7 +274,8 @@ def load_flow_data(path: str | None) -> dict[str, Any]:
         return {}
     key = str(p.resolve())
     cached = _FLOW_DATA_CACHE.get(key)
-    if cached and cached[0] == stat.st_mtime and cached[1] == stat.st_size:
+    # 用纳秒 mtime：同 size 的快速改写（如 42→43）在秒级/浮点 mtime 下会被误判为缓存命中
+    if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
         return copy.deepcopy(cached[2])
     try:
         raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
@@ -286,7 +287,7 @@ def load_flow_data(path: str | None) -> dict[str, Any]:
     values = raw.get("values")
     data = values if isinstance(values, dict) else {
         k: v for k, v in raw.items() if k not in ("version", "user_input_required")}
-    _FLOW_DATA_CACHE[key] = (stat.st_mtime, stat.st_size, data)
+    _FLOW_DATA_CACHE[key] = (stat.st_mtime_ns, stat.st_size, data)
     return copy.deepcopy(data)
 
 
@@ -380,6 +381,114 @@ def _templates(config: dict) -> dict[str, dict]:
         if isinstance(tpl, dict) and tpl.get("sql"):
             out[str(name).replace("_", "").lower()] = tpl
     return out
+
+
+def _constraint_index(step_interfaces: list[dict], registry: dict | None,
+                      db_config: dict | None) -> tuple[dict, dict, set[str]]:
+    """R3：构建 (枚举约束索引, 状态前置规则, 唯一列名集合)。"""
+    enum_by_key: dict[tuple, list] = {}
+    for idx, intf in enumerate(step_interfaces or []):
+        if not isinstance(intf, dict):
+            continue
+        for section, loc in (("path_params", "path"), ("query_params", "query"),
+                             ("body_fields", "body")):
+            for f in ((intf.get("request") or {}).get(section) or []):
+                if not isinstance(f, dict):
+                    continue
+                name = str(f.get("json_name") or f.get("name") or "")
+                vals = f.get("enum_values")
+                if name and isinstance(vals, list) and vals:
+                    enum_by_key[(idx, loc, name)] = vals
+    raw = (db_config or {}).get("state_constraints") or {}
+    state_rules: dict = {}
+    if isinstance(raw, dict):
+        fields = raw.get("fields")
+        state_rules = fields if isinstance(fields, dict) else {
+            k: v for k, v in raw.items() if k != "fields"}
+    unique_cols: set[str] = set()
+    for info in (((registry or {}).get("implicit_constraints") or {}).get("tables") or {}).values():
+        if isinstance(info, dict):
+            for c in info.get("unique_columns") or []:
+                unique_cols.add(str(c).lower().replace("_", ""))
+    return enum_by_key, state_rules, unique_cols
+
+
+def _in_allowed(value: Any, allowed: list | tuple) -> bool:
+    """归一化比较（字符串数字 ↔ 数值），避免 '3' 与 3 被误判为非法。"""
+    for a in allowed:
+        if value == a or str(value) == str(a):
+            return True
+        try:
+            if float(value) == float(a):  # type: ignore[arg-type]
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def _allowed_states(rule: Any) -> list:
+    if isinstance(rule, dict):
+        out = rule.get("allowed") or rule.get("values") or []
+    elif isinstance(rule, (list, tuple)):
+        out = list(rule)
+    else:
+        out = []
+    return out if isinstance(out, (list, tuple)) else []
+
+
+def validate_resolution_constraints(resolution: dict, step_interfaces: list[dict],
+                                    registry: dict | None = None,
+                                    db_config: dict | None = None) -> dict:
+    """R3：造数语义校验（状态前置 / 枚举合法性 / 唯一约束）。
+
+    审查 10.3：造数本质是臆造默认值 + 采样首行，不校验状态前置/枚举合法性/唯一约束。
+    本函数让解析值在绑定为 fixed 前过一遍语义门：
+      - enum_violation / state_precondition_violation → 剔除（rejected），不进 resolutions；
+      - 命中唯一列且来自采样/推断的值 → 记 flagged + requires_precheck，
+        由 runner 侧 D8 `_run_data_prechecks` 判真实存在性（不在此处臆断）。
+    返回 {"violations","rejected","flagged","accepted","resolutions","data_resolutions"}。
+    """
+    resolutions = dict(resolution.get("resolutions") or {})
+    rows = list(resolution.get("data_resolutions") or [])
+    enum_by_key, state_rules, unique_cols = _constraint_index(
+        step_interfaces, registry, db_config)
+    violations: list[dict] = []
+    rejected_keys: set[str] = set()
+    flagged = 0
+
+    def _key(row: dict) -> str:
+        return f'{row.get("step_index")}:{row.get("target_type")}:{row.get("target_path")}'
+
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("target_path") or "")
+        value = row.get("value")
+        reasons: list[str] = []
+        allowed_enum = enum_by_key.get((row.get("step_index"), row.get("target_type"), name))
+        if allowed_enum and not _in_allowed(value, allowed_enum):
+            reasons.append("enum_violation")
+        rule = state_rules.get(name) or state_rules.get(name.lower())
+        allowed_state = _allowed_states(rule)
+        if allowed_state and not _in_allowed(value, allowed_state):
+            reasons.append("state_precondition_violation")
+        if reasons:
+            violations.append({**row, "violations": reasons, "action": "rejected"})
+            rejected_keys.add(_key(row))
+            continue
+        if (name.lower().replace("_", "") in unique_cols
+                and row.get("source_kind") in ("db_query", "code_infer", "sample")):
+            flagged += 1
+            violations.append({"target_key": row.get("target_key"), "value": value,
+                               "violations": ["unique_column_weak_value"],
+                               "action": "flagged", "requires_precheck": True,
+                               "detail": "唯一列取值为采样/推断，需 data_precheck 判存在性"})
+    if rejected_keys:
+        resolutions = {k: v for k, v in resolutions.items() if k not in rejected_keys}
+        rows = [r for r in rows if not (isinstance(r, dict) and _key(r) in rejected_keys)]
+    return {"violations": violations, "rejected": len(rejected_keys),
+            "flagged": flagged, "accepted": len(rows),
+            "resolutions": resolutions, "data_resolutions": rows}
 
 
 def resolve_values(step_interfaces: list[dict], registry: dict,
@@ -552,5 +661,14 @@ def resolve_values(step_interfaces: list[dict], registry: dict,
             except Exception as exc:
                 log.debug("关闭 DB 连接失败（忽略）: %s", exc)
 
+    # R3：绑定为 fixed 前做造数语义校验，违规值不进 resolutions（不被 flow_inference 固化）
+    _cv = validate_resolution_constraints(
+        {"resolutions": resolutions, "data_resolutions": rows},
+        step_interfaces, registry, db_config)
+    resolutions = _cv["resolutions"]
+    rows = _cv["data_resolutions"]
     stats["resolved"] = len(rows)
-    return {"resolutions": resolutions, "data_resolutions": rows, "stats": stats}
+    stats["constraint_rejected"] = _cv["rejected"]
+    stats["constraint_flagged"] = _cv["flagged"]
+    return {"resolutions": resolutions, "data_resolutions": rows,
+            "stats": stats, "constraint_violations": _cv["violations"]}

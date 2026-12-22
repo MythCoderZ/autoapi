@@ -261,8 +261,13 @@ def _removed_objects(diff: str) -> tuple[list[ChangedSymbol], set[str]]:
 
 def extract_changed_objects(repo: Path, revision_range: str, timeout: int) -> tuple[list[ChangedSymbol], list[str]]:
     # S5：git diff 的 revision range 用 `--` 与路径分隔，防止以 '-' 开头的值被当作选项
+    # L3：`--` 只能隔离 pathspec，range 本身仍需语法校验（不得以 '-' 开头或含空白）
+    raw_range = str(revision_range or "").strip()
+    if not raw_range or raw_range.startswith("-") or re.search(r"[\s\x00]", raw_range):
+        raise ValueError(
+            f"git revision range 非法（不得以 '-' 开头或包含空白）: {revision_range!r}")
     diff = run_git(repo, "diff", "--unified=0", "--no-ext-diff", "--no-textconv",
-                   revision_range, "--", timeout=timeout)
+                   raw_range, "--", timeout=timeout)
     changed_lines = _changed_line_numbers(diff)
     objects, callees = _removed_objects(diff)
     for relative, line_numbers in changed_lines.items():

@@ -28,6 +28,13 @@ log = logging.getLogger("governance_metrics")
 
 HIGH_CONFIDENCE = 0.9
 REVERSAL_CONFIDENCE = 0.7
+# L2：字符串置信度的语义映射。历史产物里 confidence 可能是 high/medium/low，
+# 直接降为 0.0 会让这类边永不计入 evidence_missing（高置信未验证边）。
+_CONFIDENCE_LABELS = {
+    "high": 0.9,
+    "medium": 0.6,
+    "low": 0.3,
+}
 _PROBE_TO_STATE = {
     "verified": "supported",
     "rejected": "rejected",
@@ -44,12 +51,18 @@ def _load(path: str) -> dict:
 def _as_float(value: object, default: float = 0.0) -> float:
     """数值兼容：confidence 历史上既有 0.7 也有 "medium" 等字符串写法。
 
-    直接 float() 会抛 ValueError 让指标计算整体崩溃，这里统一降级为默认值。
+    L2：字符串按 high=0.9 / medium=0.6 / low=0.3 映射（此前统一降为 0.0，
+    导致这类高置信边永不计入 evidence_missing，指标失真）；未知字符串/异常
+    仍降级为 default，避免 float() 抛 ValueError 让指标计算整体崩溃。
     """
     if isinstance(value, bool):
         return default
     if isinstance(value, (int, float)):
         return float(value)
+    if isinstance(value, str):
+        label = _CONFIDENCE_LABELS.get(value.strip().lower())
+        if label is not None:
+            return label
     try:
         return float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):

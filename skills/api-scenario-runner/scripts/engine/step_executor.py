@@ -350,6 +350,24 @@ def _classify_failure(sr: dict, step: dict, prev_steps: list[dict],
                 "confidence": 0.85,
             }
 
+    # N2（第零批遗漏）：HTTP 断言通过、但 DB 断言失败 → 接口返回成功而落库状态与契约
+    # 不一致，属被测服务业务缺陷。此前这类失败只落 unknown 观察项，场景被降级为
+    # passed_with_skips 且退出码 0，真实数据缺陷被吞成绿灯。
+    _db_failed = [r for r in (sr.get("db_results") or [])
+                  if r.get("state") == "failed" and r.get("operator")]
+    if _db_failed and not _is_negative_step \
+            and step.get("evidence_kind", "fact") != "inference" and _status_matched:
+        return {
+            "category": "real_bug",
+            "evidence": [
+                f"DB 断言失败: {r.get('table') or '-'} {r.get('operator')} "
+                f"期望 {r.get('expected')!r}，实际 {r.get('actual')!r}"
+                for r in _db_failed[:3]
+            ] + [f"共 {len(_db_failed)} 条 DB 断言失败"
+                 f"（HTTP {actual_status} 与接口断言已通过，落库数据与契约不一致）"],
+            "confidence": 0.85,
+        }
+
     return {
         "category": "unknown",
         "evidence": [f"status={actual_status}", f"expected={expected_status}"],
@@ -453,7 +471,8 @@ def execute_step(step: dict, base_url: str, vars_pool: VariablesPool,
                  failed_producers: set[str] | None = None,
                  env_blocked_heuristic: bool = True,
                  allow_extract_deep_search: bool = False,
-                 throttle: "RequestThrottle | None" = None) -> dict:
+                 throttle: "RequestThrottle | None" = None,
+                 require_db_anchor: bool = True) -> dict:
     failed_producers = failed_producers or set()
     step_name = step.get("name", "unnamed")
     method = step.get("method", "GET").upper()
@@ -701,8 +720,13 @@ def execute_step(step: dict, base_url: str, vars_pool: VariablesPool,
 
         if on_error_only:
             if resp.status_code >= 500 and attempt < max_attempts:
-                time.sleep(interval_ms / 1000.0)
-                continue
+                # M5：非幂等方法收到 5xx 说明服务端可能已提交（只是响应失败），
+                # 重试会重复建单/重复扣款；仅幂等方法允许按 on_error_only 重试。
+                if method in _IDEMPOTENT_METHODS:
+                    time.sleep(interval_ms / 1000.0)
+                    continue
+                log.warning("非幂等接口 %s %s 收到 %s，不重试（服务端可能已提交）",
+                            method, path, resp.status_code)
             break
 
     step_report["retry"]["total_ms"] = round(
@@ -769,24 +793,28 @@ def execute_step(step: dict, base_url: str, vars_pool: VariablesPool,
             "error": "; ".join(f"{r.get('name')}: {r.get('error', '')}" for r in required_failed),
         })
 
-    db_results = run_db_asserts(db_helper, db_asserts, vars_pool)
+    db_results = run_db_asserts(db_helper, db_asserts, vars_pool,
+                                require_anchor=require_db_anchor)
     step_report["db_results"] = db_results
 
     # Z1/Z2：数据侧取证记账。unavailable（未连库/驱动缺失/锚定值缺失）不计通过；
-    # 仅在存在 unavailable 或场景显式声明 anchor 时才输出，老场景报告字节不变。
+    # R2：默认要求锚定，未锚定的弱证据也记 unavailable + unanchored，供门禁/报告识别。
     _db_unavailable = [r for r in db_results if r.get("state") == "unavailable"]
     _anchor_declared = any(isinstance(da, dict) and isinstance(da.get("anchor"), dict)
                            and da.get("anchor") for da in (db_asserts or []))
-    if _db_unavailable or _anchor_declared:
+    _db_anchor_required = [r for r in db_results if r.get("anchor_required")]
+    if _db_unavailable or _anchor_declared or _db_anchor_required:
         _data_evidence: dict = {}
         if _db_unavailable:
             _data_evidence["unavailable"] = [
                 {"table": r.get("table"), "reason": r.get("details", "")}
                 for r in _db_unavailable
             ]
-        if _anchor_declared:
+        if _anchor_declared or _db_anchor_required:
             _data_evidence["anchored"] = sum(1 for r in db_results if r.get("anchored"))
-            _data_evidence["unanchored"] = sum(1 for r in db_results if not r.get("anchored"))
+            _data_evidence["unanchored"] = sum(
+                1 for r in db_results
+                if r.get("anchor_required") or (_anchor_declared and not r.get("anchored")))
         step_report["data_evidence"] = _data_evidence
 
     assertion_passed = all(a.get("passed", True) for a in all_assertions)

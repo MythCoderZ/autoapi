@@ -1,9 +1,12 @@
 """FastAPI framework adapter — 骨架实现, 可在后续迭代中增量完善。"""
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from . import EndpointInfo, FrameworkAdapter
+
+log = logging.getLogger("framework.fastapi")
 
 
 _FASTAPI_SIGNATURES = [
@@ -28,7 +31,8 @@ class FastAPIAdapter(FrameworkAdapter):
             try:
                 with open(fp, encoding="utf-8", errors="ignore") as f:
                     text = f.read()
-            except Exception:
+            except Exception as exc:  # L5：读取失败跳过该文件，但留痕
+                log.debug("读取文件失败，跳过 %s: %s", fp, exc)
                 continue
             for sig in _FASTAPI_SIGNATURES:
                 if sig in text:
@@ -51,7 +55,8 @@ class FastAPIAdapter(FrameworkAdapter):
             try:
                 with open(fp, encoding="utf-8", errors="ignore") as f:
                     lines = f.readlines()
-            except Exception:
+            except Exception as exc:  # L5：读取失败跳过该文件，但留痕
+                log.debug("读取文件失败，跳过 %s: %s", fp, exc)
                 continue
 
             for i, line in enumerate(lines):

@@ -7,8 +7,10 @@ requires-python = ">=3.10"
 # P0-A: 运行时依赖声明。
 # analyzer.py 本身不直接 import 第三方包，但经 bootstrap 核心校验共同要求 yaml
 # （共享 flow_rules / 读场景配置），故声明为共同必需依赖。
+# M6：jsonschema 是 ODG schema 门禁的硬依赖（缺失时 rc=3 阻断，不再静默跳过校验）。
 dependencies = [
     "PyYAML>=6.0",
+    "jsonschema>=4.0",
 ]
 
 [build-system]

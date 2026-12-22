@@ -64,7 +64,7 @@ except ImportError:
     generate_pairwise = None
     load_params_from_registry = None
 
-    def _pairwise_meta(params):
+    def _pairwise_meta(params, **_kwargs):
         return {"combinations": [], "degraded": False, "note": ""}
 
 
@@ -1808,15 +1808,16 @@ def _build_pairwise_steps(intf: dict, registry: dict, idx_offset: int = 0,
         params = load_params_from_registry(intf)
     if params and generate_pairwise:
         try:
-            # B2：用 meta 版本，截断（每接口最多 20 组合）时显式告警，不再静默宣称 pairwise 全覆盖
-            gen = _pairwise_meta(params)
+            # B2/M3：把截断上限交给 meta 版本，截断时显式标 degraded 并记录未覆盖 pair，
+            # 不再用 combos[:20] 静默切片后仍宣称 pairwise 全覆盖。
+            gen = _pairwise_meta(params, max_combinations=20)
             combos = gen.get("combinations") or []
             if gen.get("degraded"):
                 log.warning("  pairwise 覆盖降级 %s: %s", intf.get("id", ""),
                             gen.get("note") or "存在未覆盖参数对")
         except ValueError:
             combos = []
-        for ci, combo in enumerate(combos[:20]):  # 限制每个接口最多 20 个组合
+        for ci, combo in enumerate(combos):  # 上限已由 max_combinations 控制（每接口 20 组合）
             step = _build_step(intf, "auto_token", registry, idx_offset + ci,
                                role_to_auth_ref, fixtures_out=fixtures_out)
             # 将 pairwise 组合值注入 body / query
@@ -2280,6 +2281,8 @@ def main() -> int:
     ap.add_argument("--diff-report", default=None, help="diff_report.json")
     ap.add_argument("--change-context", default=None, help="change_context.json")
     ap.add_argument("--strategy", default="auto", help="odg_topology|functional_binding|auto")
+    ap.add_argument("--strict-redlines", action="store_true",
+                    help="R12：质量红线命中一票否决项时返回 3（默认只产出 quality_redlines.json）")
     ap.add_argument("--user-stories", default=None, help="user_stories YAML (functional 模式)")
     ap.add_argument("--focus", default=None, help="聚焦接口 (glob 或逗号分隔)")
     ap.add_argument("--output", required=True, help="输出目录")
@@ -2489,6 +2492,29 @@ def main() -> int:
         log.info("  ✓ %s / %s", notes_path.name, gap_path.name)
     except Exception as exc:  # 非阻断辅助产物：失败只告警
         log.warning("modeling_notes / coverage_gap_report 生成失败（不影响场景产物）: %s", exc)
+
+    # R12：质量红线可执行自检（审查 10.4「7 类自检没有执行代码」）。
+    # 默认产出报告 + modeling_notes 摘要；--strict-redlines 命中一票否决项才阻断。
+    _redlines_veto = 0
+    try:
+        from quality_redlines import run_quality_redlines, summary_lines
+        _rl = run_quality_redlines(generated_scenarios, registry, odg, out_dir,
+                                   breaking=breaking, strict=args.strict_redlines)
+        try:
+            with (out_dir / "modeling_notes.md").open("a", encoding="utf-8") as _f:
+                _f.write("\n".join(summary_lines(_rl)))
+        except OSError as exc:
+            log.warning("红线摘要写入 modeling_notes 失败（不影响自检结果）: %s", exc)
+        _redlines_veto = len(_rl["veto"])
+        log.info("R12 质量红线：error=%d warning=%d veto=%d（详见 quality_redlines.json）",
+                 _rl["counts"]["error"], _rl["counts"]["warning"], _redlines_veto)
+    except Exception as exc:
+        log.warning("质量红线自检失败（降级，不影响场景产物）: %s", exc)
+
+    if _redlines_veto and args.strict_redlines:
+        log.error("R12 strict-redlines：命中 %d 项一票否决，拒绝交付 runner（返回 3）",
+                  _redlines_veto)
+        return 3
 
     # flow 附加阶段：默认开启，只写独立目录；任何失败静默降级，不影响主流程与退出码。
     if args.flow:

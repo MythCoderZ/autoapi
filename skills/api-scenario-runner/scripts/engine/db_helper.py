@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 import re
 from typing import Any
@@ -77,8 +78,11 @@ class DbHelper:
 
         S1：变量展开后仍需过安全门 —— 单语句（禁止分号拼接）、禁止 SQL 注释、
         目标表名必须是合法标识符，避免清理 SQL 成为注入入口。
+        M4：变量不再拼进 SQL 文本，改为 %s 占位符 + 参数绑定，字面量引号闭合
+        （如 name='${x}'，x = a' OR '1'='1）不再能改写语句结构。
         """
-        resolved = vars_pool.resolve(sql) if vars_pool else sql
+        raw = str(sql)
+        resolved = vars_pool.resolve(raw) if vars_pool else raw
         record: dict = {"sql": str(resolved)[:300], "passed": False, "skipped": False}
 
         stmt = str(resolved).strip()
@@ -114,12 +118,18 @@ class DbHelper:
             record.update(skipped=True, details="DB 未连接，跳过清理")
             return record
 
+        # M4：用原始 SQL 构造参数化语句（值只以绑定参数进入，不参与文本拼接）
+        param_sql, params = _parameterize_cleanup_sql(raw, vars_pool)
         try:
             with self._conn.cursor() as cur:
-                cur.execute(body)
+                if params:
+                    cur.execute(param_sql, params)
+                else:
+                    cur.execute(param_sql)
                 affected = cur.rowcount
             self._conn.commit()
             record.update(passed=True, affected=affected)
+            record["bound_params"] = len(params)
         except Exception as exc:
             record["details"] = f"清理失败: {exc}"
         return record
@@ -153,6 +163,62 @@ def _sanitize_identifier(name: str) -> str:
     if not re.match(r'^[A-Za-z_][A-Za-z0-9_.]*$', name):
         return ""
     return name
+
+
+# M4：清理 SQL 的占位符（普通变量 + 跨步骤上下文引用）。ctx 的 producer_api 可能含
+# ':' 与 '{pathVar}'，与前缀贪婪匹配口径保持一致（见 variable_pool._CTX_RE）。
+_CLEANUP_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_CLEANUP_CTX_RE = re.compile(r"\$\{ctx:(.+):([A-Za-z_][\w.]*)(?:\|([^}]*))?\}")
+
+
+def _parameterize_cleanup_sql(sql: str, vars_pool: VariablesPool | None) -> tuple[str, tuple]:
+    """M4：把清理 SQL 中的占位符替换为 %s 绑定参数，值不再参与 SQL 文本拼接。
+
+    未解析的占位符保留原文（不生成 %s），由调用方的 collect_unresolved 提前拦截，
+    因此这里不会出现占位符与参数错位。
+    """
+    # 与安全门一致：允许末尾单个分号（执行时去掉，保持与旧实现相同的语句形态）
+    raw_sql = str(sql).strip()
+    if raw_sql.endswith(";"):
+        raw_sql = raw_sql[:-1].rstrip()
+    # pymysql / psycopg2 均为 format 参数风格，字面量 % 必须先转义
+    text = raw_sql.replace("%", "%%")
+    if vars_pool is None:
+        return text, ()
+    params: list[Any] = []
+
+    def _bind(pattern: re.Pattern, resolve) -> str:
+        out: list[str] = []
+        last = 0
+        for m in pattern.finditer(text):
+            value = resolve(m)
+            if value is None:
+                continue
+            out.append(text[last:m.start()])
+            out.append("%s")
+            params.append(value)
+            last = m.end()
+        out.append(text[last:])
+        return "".join(out)
+
+    def _ctx_value(m: re.Match) -> Any:
+        value = vars_pool.resolve(m.group(0))
+        if value is None or "$" in str(value):
+            return None
+        return value
+
+    def _var_value(m: re.Match) -> Any:
+        name = m.group(1)
+        if not vars_pool.has(name):
+            return None
+        value = vars_pool.get(name)
+        if isinstance(value, (dict, list)):
+            value = json.dumps(value, ensure_ascii=False)
+        return value
+
+    text = _bind(_CLEANUP_CTX_RE, _ctx_value)
+    text = _bind(_CLEANUP_VAR_RE, _var_value)
+    return text, tuple(params)
 
 
 def _normalize_scalar(value: Any) -> Any:
@@ -200,13 +266,18 @@ def _resolve_anchor_value(anchor: dict, vars_pool: VariablesPool) -> tuple[Any, 
     return None, f"锚定值未解析（from_step={from_step or '-'}, from_field={from_field}）"
 
 
-def run_db_asserts(db_helper: DbHelper, db_asserts: list[dict] | None, vars_pool: VariablesPool) -> list[dict]:
+def run_db_asserts(db_helper: DbHelper, db_asserts: list[dict] | None,
+                   vars_pool: VariablesPool, require_anchor: bool = True) -> list[dict]:
     """数据侧断言：三态记账（verified / unavailable / failed）。
 
     Z1：DB 取证不可用（未连库/驱动缺失/锚定值未解析）一律记 unavailable，
     不再打 passed=True，避免"声明了 db_asserts 却查不了库"仍算通过。
     Z2：断言可带 `anchor`（上游 producer 主键/时间窗），用锚定值做 WHERE，
     期望值只参与列值比对，避免"用期望值查期望值"命中历史残留数据。
+    R2（验收口径 2）：require_anchor=True（默认）时，DB 断言必须锚定本次链路——
+    `anchor` 有效、或自定义 query 带 `query_params` / `${ctx:...}` 链路引用；
+    否则按 fail closed 记 unavailable 并标 anchor_required，不计入通过。
+    `--allow-unanchored-db-asserts` 显式降级时恢复旧口径（弱证据标 weak）。
     """
     results: list[dict] = []
     if not db_asserts:
@@ -253,7 +324,23 @@ def run_db_asserts(db_helper: DbHelper, db_asserts: list[dict] | None, vars_pool
         if anchor_error:
             results.append({"type": "db", "table": table, "passed": False,
                             "state": "unavailable", "skipped": True,
+                            "anchor_required": require_anchor, "anchored": False,
                             "details": anchor_error})
+            continue
+        # R2：未锚定本次链路 → 弱证据 fail closed（不查库、不判通过）。
+        # 自定义 query 只有带 query_params 或 ${ctx:...} 链路引用才算有锚定证据。
+        _query_anchored = bool(query) and (
+            bool(query_params) or "${ctx:" in str(query))
+        if require_anchor and not use_anchor and not _query_anchored:
+            results.append({
+                "type": "db", "table": table, "operator": operator,
+                "passed": False, "skipped": True, "state": "unavailable",
+                "anchor_required": True, "anchored": False,
+                "evidence_strength": "weak",
+                "details": ("db_asserts 未声明有效 anchor / 时间窗 / 链路上下文引用："
+                            "仅按期望值匹配属弱证据，fail closed 不计入通过"
+                            "（可用 --allow-unanchored-db-asserts 显式降级）"),
+            })
             continue
 
         if query:

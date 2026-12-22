@@ -153,6 +153,14 @@ def _merge_stats(dst: dict, src: dict) -> None:
             dst[key] = val
 
 
+def _collect_resolution(plan: dict, resolution: dict) -> None:
+    """R3：统一汇总解析值、统计与造数约束违规，避免多处 extend 漏记 violations。"""
+    plan.setdefault("data_resolutions", []).extend(resolution["data_resolutions"])
+    _merge_stats(plan.setdefault("data_stats", {}), resolution["stats"])
+    plan.setdefault("data_constraint_violations", []).extend(
+        resolution.get("constraint_violations") or [])
+
+
 def _build_table_meta(sql_index: dict, schema: dict) -> dict:
     """合并 schema 快照与 JPA 列级解析：table → {pk, columns, fks}。"""
     meta: dict[str, dict] = {}
@@ -297,8 +305,7 @@ def run_flow_stage(registry: dict, odg: dict, out_dir: Path, *,
             continue
         chain_data = {**(chain.get("data") or {}), **data_values}
         resolution = resolve_values(step_interfaces, registry, samples, chain_data, db_config)
-        plan.setdefault("data_resolutions", []).extend(resolution["data_resolutions"])
-        _merge_stats(plan.setdefault("data_stats", {}), resolution["stats"])
+        _collect_resolution(plan, resolution)
         inference = infer_bindings(step_interfaces, registry, samples, relations,
                                    resolution["resolutions"])
         _precipitate_relations(inference, step_interfaces, relations)
@@ -382,8 +389,7 @@ def run_flow_stage(registry: dict, odg: dict, out_dir: Path, *,
             if not step_interfaces:
                 continue
             resolution = resolve_values(step_interfaces, registry, samples, data_values, db_config)
-            plan.setdefault("data_resolutions", []).extend(resolution["data_resolutions"])
-            _merge_stats(plan.setdefault("data_stats", {}), resolution["stats"])
+            _collect_resolution(plan, resolution)
             inference = infer_bindings(step_interfaces, registry, samples, relations,
                                        resolution["resolutions"])
             _precipitate_relations(inference, step_interfaces, relations)
@@ -418,9 +424,7 @@ def run_flow_stage(registry: dict, odg: dict, out_dir: Path, *,
                 write_candidates([reverse], out_dir / "flow_candidates")
                 resolution = resolve_values(step_interfaces, registry, samples,
                                             data_values, db_config)
-                plan.setdefault("data_resolutions", []).extend(
-                    resolution["data_resolutions"])
-                _merge_stats(plan.setdefault("data_stats", {}), resolution["stats"])
+                _collect_resolution(plan, resolution)
                 inference = infer_bindings(step_interfaces, registry, samples, relations,
                                            resolution["resolutions"])
                 _precipitate_relations(inference, step_interfaces, relations)
@@ -485,8 +489,7 @@ def run_flow_stage(registry: dict, odg: dict, out_dir: Path, *,
             }
             write_candidates([chain], out_dir / "flow_candidates")
             resolution = resolve_values(step_interfaces, registry, samples, data_values, db_config)
-            plan.setdefault("data_resolutions", []).extend(resolution["data_resolutions"])
-            _merge_stats(plan.setdefault("data_stats", {}), resolution["stats"])
+            _collect_resolution(plan, resolution)
             inference = infer_bindings(step_interfaces, registry, samples, relations,
                                        resolution["resolutions"])
             _precipitate_relations(inference, step_interfaces, relations)
@@ -540,14 +543,26 @@ def run_flow_stage(registry: dict, odg: dict, out_dir: Path, *,
         "echo_steps": echo_steps,
         **total,
     }
+    _violations = plan.get("data_constraint_violations") or []
     plan["metrics"] = {"by_source": by_source, "bindings_by_kind": by_kind,
                        "variants": plan["summary"]["variants"],
                        "data_resolutions": len(plan.get("data_resolutions") or []),
-                       "db_data": (plan.get("data_stats") or {}).get("db_query", 0)}
+                       "db_data": (plan.get("data_stats") or {}).get("db_query", 0),
+                       # R3：造数语义门结果（拒绝值数 / 唯一列弱证据标记数）
+                       "constraint_rejected": (plan.get("data_stats") or {}).get(
+                           "constraint_rejected", 0),
+                       "constraint_flagged": (plan.get("data_stats") or {}).get(
+                           "constraint_flagged", 0),
+                       "constraint_violations": len(_violations)}
+    plan["summary"]["constraint_rejected"] = plan["metrics"]["constraint_rejected"]
+    plan["summary"]["constraint_flagged"] = plan["metrics"]["constraint_flagged"]
     if plan.get("data_resolutions"):
         (out_dir / "flow_data_resolutions.json").write_text(
             json.dumps(plan["data_resolutions"], ensure_ascii=False, indent=2),
             encoding="utf-8")
+    if _violations:
+        (out_dir / "flow_data_constraints.json").write_text(
+            json.dumps(_violations, ensure_ascii=False, indent=2), encoding="utf-8")
 
     try:
         save_relations(Path(relations_file) if relations_file

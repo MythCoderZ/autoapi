@@ -161,6 +161,36 @@ def _git_rev(repo_path: str, ref: str) -> str | None:
         return None
 
 
+def _git_merge_base(repo_path: str, base: str, head: str) -> str | None:
+    """M2：求 merge-base sha（三点 range 的真实基准）。"""
+    try:
+        r = subprocess.run(["git", "merge-base", base, head], cwd=repo_path,
+                           capture_output=True, text=True, timeout=15)
+        return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _code_version(repo_path: str | None, git_diff: str | None, branch: str | None) -> str:
+    """M2：代码版本指纹（HEAD sha + 变更范围基准 sha）。
+
+    仅取分支名/range 字符串时，同一分支产生新提交后指纹不变，checkpoint 仍会复用
+    旧 registry/odg。非 git 仓库或解析失败时返回空串，保持原有行为。
+    """
+    if not repo_path or not os.path.isdir(repo_path):
+        return ""
+    head = _git_rev(repo_path, "HEAD") or ""
+    base = ""
+    ref_range = git_diff or ""
+    if "..." in ref_range:
+        base = _git_merge_base(repo_path, ref_range.split("...", 1)[0] or "HEAD", "HEAD") or ""
+    elif ".." in ref_range:
+        base = _git_rev(repo_path, ref_range.split("..", 1)[0] or "HEAD") or ""
+    elif branch:
+        base = _git_merge_base(repo_path, branch, "HEAD") or ""
+    return f"{head}|{base}"
+
+
 def _git_base_head(repo_path: str, branch: str | None, git_diff: str | None) -> dict:
     """记录 base/head SHA，便于复现与审计。"""
     info: dict[str, Any] = {"base_sha": None, "head_sha": None, "branch": branch,
@@ -271,7 +301,8 @@ def step_modeler(registry_path: Path, odg_path: Path, cc_path: Path | None,
                  implicit_rules: bool = False,
                  flow_target: str | None = None,
                  fk_needs_input: bool = False,
-                 diff_report: str | None = None) -> bool:
+                 diff_report: str | None = None,
+                 strict_redlines: bool = False) -> bool:
     log.info("=== Step 3: api-scenario-modeler ===")
     d = out_dir / "modeler"
     d.mkdir(parents=True, exist_ok=True)
@@ -306,6 +337,9 @@ def step_modeler(registry_path: Path, odg_path: Path, cc_path: Path | None,
     # A3：用 registry 隐式约束修正断言（默认开启，--no-implicit-rules 关闭）
     if not implicit_rules:
         cmd.append("--no-implicit-rules")
+    # R12：质量红线严格模式（默认关闭，命中一票否决项才让 modeler 返回 3）
+    if strict_redlines:
+        cmd.append("--strict-redlines")
     rc, _ = _run(cmd)
     return rc == 0
 
@@ -440,6 +474,10 @@ def config_fingerprint(args) -> str:
         "flow_chains": args.flow_chains or "",
         "runner_mode": args.runner,
         "framework": args.codegen_framework or "",
+        # M2：纳入代码版本（HEAD/merge-base sha），同一分支的新提交也必须让指纹变化
+        "code_version": _code_version(args.repo_path,
+                                      args.git_diff or args.branch,
+                                      args.branch),
     }
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -529,13 +567,18 @@ def _manifest_digest(path: Path) -> str | None:
 
 
 def _check_freshness(stage: str, consumer: Path, producer: Path,
-                     prev_record: dict | None = None) -> dict:
+                     prev_record: dict | None = None,
+                     consumer_regenerated: bool = False) -> dict:
     """E1 产物新鲜度：消费方产物不得早于上游产物（防用旧产物跑分析）。
 
     T4：由「秒级 mtime + 1e-6 硬编码容差」升级为
       1) 纳秒级整数比较，不再需要容差；
       2) 叠加产物清单 digest —— 上一轮记录里同一 stage 的上游 digest 若与当前不同，
          说明上游内容已变化（即便 mtime 被复制/重置），同样判为不新鲜。
+
+    N1：digest 比对只对「复用/跳过消费方」有意义。消费方本轮已重新生成时，
+    它消费的就是当前上游产物，即便上游 digest 与上一轮不同也必须判为新（否则
+    「上游真实变更 + 下游已重建」的正常二次流水线会被误杀成 stale）。
     """
     c_ns = _newest_mtime_ns(consumer)
     p_ns = _newest_mtime_ns(producer)
@@ -557,6 +600,10 @@ def _check_freshness(stage: str, consumer: Path, producer: Path,
         p_ns / 1e9, dt.timezone.utc).isoformat()
     if not record["fresh"]:
         record["reason"] = "消费方产物早于上游产物（疑似用旧产物跑分析）"
+        return record
+    if consumer_regenerated:
+        record["consumer_regenerated"] = True
+        record["reason"] = "消费方本轮已重建，digest 比对不适用"
         return record
     prev_digest = (prev_record or {}).get("producer_digest")
     if prev_digest and p_digest and prev_digest != p_digest:
@@ -627,6 +674,9 @@ def _engine_failures_are_quality_only(engine_dir: Path) -> bool:
         return False
     if rep.get("failed_scenarios") or rep.get("defect_scenarios"):
         return False
+    # R1：清洗失败是运行时结论，不能被「仅质量告警」降级吞掉
+    if rep.get("cleanup_failed_scenarios"):
+        return False
     statuses = [(r.get("status") or r.get("final_status"))
                 for r in rep.get("scenarios") or []]
     return any(s == "not_verified" for s in statuses) or bool(
@@ -681,7 +731,9 @@ def step_engine_runner(scenario_dirs: list[Path], base_url: str, db_config: str 
                        jitter_ms: int = 0,
                        lock_output: bool = False,
                        strict_preflight: bool = False,
-                       data_provenance: bool = False) -> tuple[bool, Path]:
+                       data_provenance: bool = False,
+                       allow_unanchored_db_asserts: bool = False,
+                       allow_cleanup_failure: bool = False) -> tuple[bool, Path]:
     log.info("=== Step 5a: engine_runner (Python requests) ===")
     d = out_dir / "engine"
     d.mkdir(parents=True, exist_ok=True)
@@ -753,6 +805,11 @@ def step_engine_runner(scenario_dirs: list[Path], base_url: str, db_config: str 
     # D3：值来源留痕（默认不输出，避免改变既有报告字节）
     if data_provenance:
         base_cmd.append("--data-provenance")
+    # R2/R1：验收口径 2「数据锚定本次链路」与「清洗失败影响结论」的逃生口
+    if allow_unanchored_db_asserts:
+        base_cmd.append("--allow-unanchored-db-asserts")
+    if allow_cleanup_failure:
+        base_cmd.append("--allow-cleanup-failure")
 
     # N2 隔离执行闭环：主回归（main）跳过隔离簇，避免 flaky 反复红灯淹没信号。
     cmd = base_cmd + ["--output", str(d), "--suite", "main"]
@@ -892,7 +949,7 @@ def _import_codegen_surefire(generated_root: Path) -> int:
 
 
 def step_artifact_audit(out_dir: Path, repo_path: str, registry_path: Path | None,
-                       mode: str, strict_artifacts: bool = False,
+                       mode: str, strict_artifacts: bool = True,
                        strict_rule: bool = False) -> tuple[int, int]:
     """产出物内容真实性门禁（默认开启；第零批起 error 默认阻断，可显式降级）。
 
@@ -910,7 +967,7 @@ def step_artifact_audit(out_dir: Path, repo_path: str, registry_path: Path | Non
         cmd += ["--repo", repo_path]
     if registry_path and registry_path.is_file():
         cmd += ["--registry", str(registry_path)]
-    # 报告质量默认只告警；严格阻断需显式 --strict-*（质量不阻断主流程）
+    # 第零批：error 默认阻断（strict_artifacts 默认 True，--no-strict-artifacts 才降级）
     if strict_artifacts:
         cmd.append("--strict")
     if strict_rule:
@@ -1248,7 +1305,8 @@ def step_feedback(odg_path: Path, runner_out: Path, out_dir: Path) -> Path | Non
         try:
             with open(rf, encoding="utf-8") as f:
                 report = json.load(f)
-        except Exception:
+        except Exception as exc:  # L5：损坏报告跳过，但留痕而非静默
+            log.debug("  feedback 报告读取失败，跳过 %s: %s", rf, exc)
             continue
 
         steps = report.get("steps", [])
@@ -1326,7 +1384,8 @@ def step_feedback(odg_path: Path, runner_out: Path, out_dir: Path) -> Path | Non
 def _write_gate_decision(out_dir: Path, pipeline_mode: str, stages: dict[str, bool],
                          runner_out: Path | None, git_info: dict,
                          strict_artifacts: bool = False,
-                         strict_rule: bool = False) -> dict:
+                         strict_rule: bool = False,
+                         allow_observations: bool = False) -> dict:
     """P0-2/P1：输出机器可读的门禁决策，说明通过/阻断及全部触发原因。"""
     blockers: list[str] = []
     for name, ok in stages.items():
@@ -1358,6 +1417,15 @@ def _write_gate_decision(out_dir: Path, pipeline_mode: str, stages: dict[str, bo
                     blockers.append(f"defect_scenarios:{rep['defect_scenarios']}")
                 if rep.get("not_verified_scenarios"):
                     advisories.append(f"not_verified_scenarios:{rep['not_verified_scenarios']}")
+                # N3（第零批收口）：观察项失败（unknown 分类）此前既不进 blocker 也返回 0，
+                # 使「非 5xx 状态码不匹配 / DB-only 失败 / 缺省期望值」等未决失败藏在绿灯里。
+                # 默认阻断，--allow-observations 显式放行（降级为 advisory）。
+                _observed = int(rep.get("observed_scenarios") or 0)
+                if _observed:
+                    if allow_observations:
+                        advisories.append(f"observed_scenarios:{_observed}")
+                    else:
+                        blockers.append(f"observed_scenarios:{_observed}")
             except (OSError, ValueError):
                 blockers.append("execution_report_unreadable")
 
@@ -1567,6 +1635,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--allow-weak-assertions", action="store_true",
                     help="N29 逃生口：仅 status_code 的弱断言按 verified 记账"
                          "（默认严格：weak/无断言不计入 passed_coverage，场景降级 not_verified）")
+    ap.add_argument("--allow-unanchored-db-asserts", action="store_true",
+                    help="R2 逃生口：允许无 anchor/时间窗的 DB 断言按弱证据执行"
+                         "（默认 fail closed，验收口径 2 要求锚定本次链路）")
+    ap.add_argument("--allow-cleanup-failure", action="store_true",
+                    help="R1 逃生口：cleanup/teardown 清洗失败只记 advisory，不影响结论（默认阻断）")
+    ap.add_argument("--strict-redlines", action="store_true",
+                    help="R12：模型质量红线命中一票否决项时阻断（默认只产出 quality_redlines.json）")
     ap.add_argument("--allow-empty", action="store_true",
                     help="P0-2：允许零场景通过（默认仅 change_driven 且无变更接口时允许）")
     ap.add_argument("--flow-chains", default=None, help="P1-1：人工业务链 flow_chains.yaml 路径")
@@ -1655,6 +1730,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                     help="A1：产出物门禁发现 error 时阻断（返回 3）。默认开启（第零批）")
     ap.add_argument("--no-strict-artifacts", dest="strict_artifacts", action="store_false",
                     help="A1 降级：产出物门禁只写告警不阻断（恢复旧宽松口径）")
+    ap.add_argument("--allow-observations", action="store_true",
+                    help="N3 逃生口：仅有观察项（unknown 分类失败）的场景不阻断门禁（默认阻断）")
     ap.add_argument("--strict-rule-coverage", action="store_true",
                     help="A2：规则追溯存在缺口时阻断（返回 3）；默认只告警")
     ap.add_argument("--no-implicit-rules", dest="implicit_rules",
@@ -1691,9 +1768,14 @@ def _load_prev_freshness(out_dir: Path) -> dict[str, dict]:
 
 
 def _freshness_gate(args: argparse.Namespace, state: _RunState, stage: str,
-                    consumer: Path, producer: Path) -> bool:
-    """E1 新鲜度门禁：登记检查结果，不新鲜时按 --allow-stale 决定放行还是阻断。"""
-    rec = _check_freshness(stage, consumer, producer, state.prev_freshness.get(stage))
+                    consumer: Path, producer: Path,
+                    regenerated: bool = False) -> bool:
+    """E1 新鲜度门禁：登记检查结果，不新鲜时按 --allow-stale 决定放行还是阻断。
+
+    regenerated=True 表示消费方本轮已重新生成，此时不再做 digest 比对（N1）。
+    """
+    rec = _check_freshness(stage, consumer, producer, state.prev_freshness.get(stage),
+                          consumer_regenerated=regenerated)
     state.freshness_records.append(rec)
     if rec.get("fresh") is False:
         if args.allow_stale:
@@ -1856,7 +1938,8 @@ def _stage_modeling(args: argparse.Namespace, out_dir: Path, state: _RunState,
             flow_target=args.flow_target,
             fk_needs_input=args.fk_needs_input,
             diff_report=str(ana_dir / "diff_report.json")
-            if (ana_dir / "diff_report.json").is_file() else None)
+            if (ana_dir / "diff_report.json").is_file() else None,
+            strict_redlines=args.strict_redlines)
 
     def _run_neg_modeler() -> bool:
         return step_neg_modeler(enriched_path, odg_path, cc_path, out_dir)
@@ -1919,9 +2002,17 @@ def _stage_modeling(args: argparse.Namespace, out_dir: Path, state: _RunState,
     state.scenario_dirs = sc_dirs
 
     # E1：runner 消费场景前校验场景不得早于 analyzer 产物（模型生成失败时会复用旧场景）
+    # N1：本轮已重新生成的场景目录不做 digest 比对，否则「上游真实变更 + 下游已重建」
+    # 的正常二次运行会被误判 stale 并中止（--from-step/跳过分支仍按 digest 严格校验）。
+    _regenerated = {
+        "modeler": (not skip_modeler) and state.ok_mod,
+        "neg_modeler": (not skip_neg_modeler) and state.ok_neg,
+        "diff_probe": bool(state.diff_probe_dir),
+    }
     _stale = [sd for sd in sc_dirs
               if not _freshness_gate(args, state, f"runner:{sd.parent.name}", sd,
-                                     enriched_path)]
+                                     enriched_path,
+                                     regenerated=_regenerated.get(sd.parent.name, False))]
     if _stale and not args.allow_stale:
         log.error("  E1 场景产物早于上游 registry，停止执行（可用 --allow-stale 放行）")
         _write_freshness(out_dir, state.freshness_records)
@@ -1952,7 +2043,9 @@ def _stage_execute(args: argparse.Namespace, out_dir: Path, state: _RunState) ->
             jitter_ms=args.jitter_ms,
             lock_output=args.lock_output,
             strict_preflight=args.strict_preflight,
-            data_provenance=args.data_provenance)
+            data_provenance=args.data_provenance,
+            allow_unanchored_db_asserts=args.allow_unanchored_db_asserts,
+            allow_cleanup_failure=args.allow_cleanup_failure)
     else:
         cgo = args.codegen_output or str(out_dir / "codegen" / "generated")
         state.ok_run, state.runner_out = step_codegen_runner(
@@ -2040,7 +2133,8 @@ def _finalize_run(args: argparse.Namespace, out_dir: Path, state: _RunState) -> 
          "neg_modeler": ok_neg, "runner": ok_run},
         runner_out, state.git_info,
         strict_artifacts=args.strict_artifacts,
-        strict_rule=args.strict_rule_coverage)
+        strict_rule=args.strict_rule_coverage,
+        allow_observations=args.allow_observations)
     summary_path = out_dir / "pipeline_summary.json"
     if summary_path.is_file():
         try:

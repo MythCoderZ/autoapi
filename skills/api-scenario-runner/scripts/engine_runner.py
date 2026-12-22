@@ -203,7 +203,9 @@ def _path_matches(step_prefix: str, registry_prefix: str) -> bool:
                 return _match(si + 1, ri + 1)
             return False
         return _match(0, 0)
-    except Exception:
+    except Exception as exc:  # L5：前缀格式异常按不匹配处理，但留痕便于排查
+        log.debug("prefix 匹配降级为不匹配: step=%r registry=%r (%s)",
+                  step_prefix, registry_prefix, exc)
         return False
 
 
@@ -347,7 +349,8 @@ def _run_phase_steps(steps: list[dict], phase_name: str, base_url: str,
                      vars_pool: VariablesPool, auth_handler: AuthHandler,
                      db_helper: DbHelper, abort_on_failure: bool,
                      env_blocked_heuristic: bool = True,
-                     allow_extract_deep_search: bool = False) -> tuple[list[dict], bool]:
+                     allow_extract_deep_search: bool = False,
+                     require_db_anchor: bool = True) -> tuple[list[dict], bool]:
     """执行 prep / cleanup 阶段步骤，返回 (结果列表, 是否失败)。"""
     results: list[dict] = []
     failed = False
@@ -361,7 +364,8 @@ def _run_phase_steps(steps: list[dict], phase_name: str, base_url: str,
             sr = execute_step(step, base_url, vars_pool, auth_handler, db_helper,
                               evidence_kind, phase=phase_name,
                               env_blocked_heuristic=env_blocked_heuristic,
-                              allow_extract_deep_search=allow_extract_deep_search)
+                              allow_extract_deep_search=allow_extract_deep_search,
+                              require_db_anchor=require_db_anchor)
         except Exception as exc:
             sr = {"name": step.get("name"), "phase": phase_name, "status": "failed",
                   "evidence_kind": evidence_kind,
@@ -386,8 +390,14 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
                  allow_weak_assertions: bool = False,
                  env_blocked_heuristic: bool = True,
                  allow_extract_deep_search: bool = False,
-                 data_provenance: bool = False) -> dict:
-    """完整执行一个 scenario yaml, 返回 execution_report。"""
+                 data_provenance: bool = False,
+                 require_db_anchor: bool = True,
+                 allow_cleanup_failure: bool = False) -> dict:
+    """完整执行一个 scenario yaml, 返回 execution_report。
+
+    R2：require_db_anchor 默认 True，DB 断言必须锚定本次链路（或显式降级）。
+    R1：allow_cleanup_failure 默认 False，cleanup 失败影响场景结论与退出码。
+    """
     scenario_id = scenario.get("scenario_id", "unknown")
     description = scenario.get("description", "")
     priority = scenario.get("priority", "P1")
@@ -456,7 +466,8 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
     prep_results, prep_failed = _run_phase_steps(
         prep_steps, "prep", base_url, vars_pool, auth_handler, db_helper, abort_on_failure=True,
         env_blocked_heuristic=env_blocked_heuristic,
-        allow_extract_deep_search=allow_extract_deep_search
+        allow_extract_deep_search=allow_extract_deep_search,
+        require_db_anchor=require_db_anchor
     )
     execution_report["prep"] = {"strategy": prep_cfg.get("strategy", ""), "steps": prep_results}
 
@@ -528,7 +539,8 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
                         ps, base_url, vars_pool, auth_handler, db_helper,
                         ps.get("evidence_kind", "fact"), scenario=scenario,
                         env_blocked_heuristic=env_blocked_heuristic,
-                        allow_extract_deep_search=allow_extract_deep_search)
+                        allow_extract_deep_search=allow_extract_deep_search,
+                        require_db_anchor=require_db_anchor)
                 except Exception as exc:
                     return {"name": ps.get("name"), "status": "failed",
                             "evidence_kind": ps.get("evidence_kind", "fact"),
@@ -652,7 +664,8 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
                                          evidence_kind, failed_producers=_failed_producers,
                                          scenario=scenario,
                                          env_blocked_heuristic=env_blocked_heuristic,
-                                         allow_extract_deep_search=allow_extract_deep_search)
+                                         allow_extract_deep_search=allow_extract_deep_search,
+                                         require_db_anchor=require_db_anchor)
         if _ephemeral:
             sr["ephemeral"] = True
 
@@ -741,13 +754,16 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
         else:
             execution_report["summary"]["passed"] += 1
 
-    # ── cleanup 阶段：反向依赖清理链（先删子表/子资源，再删父资源），不改变主链路结论 ──
+    # ── cleanup 阶段：反向依赖清理链（先删子表/子资源，再删父资源） ──
+    # R1：清洗失败不再只记日志 —— 脏数据残留会被下一轮「采样首行」命中串数据，
+    # 因此默认影响场景结论与退出码；--allow-cleanup-failure 才降级为 advisory。
     cleanup_cfg = scenario.get("cleanup") or {}
     cleanup_steps = _expand_steps(cleanup_cfg.get("steps") or [], vars_pool)
     cleanup_results, cleanup_failed = _run_phase_steps(
         cleanup_steps, "cleanup", base_url, vars_pool, auth_handler, db_helper, abort_on_failure=False,
         env_blocked_heuristic=env_blocked_heuristic,
-        allow_extract_deep_search=allow_extract_deep_search
+        allow_extract_deep_search=allow_extract_deep_search,
+        require_db_anchor=require_db_anchor
     )
     execution_report["cleanup"] = {"strategy": cleanup_cfg.get("strategy", ""), "steps": cleanup_results}
 
@@ -766,8 +782,29 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
     execution_report["summary"]["total_ms"] = round(
         sum(s.get("retry", {}).get("total_ms", 0) for s in execution_report["steps"]
             if s.get("status") not in ("SKIPPED_PLAN_ONLY", "SKIPPED_ABORTED")), 1)
+    # R1：清理链步骤失败 + teardown 清理 SQL 执行失败合并成「清洗失败」。
+    # 只 skipped（未配库/空 SQL）记 advisory，不误杀未配库项目。
+    _cleanup_step_failed = [
+        r.get("name") for r in cleanup_results
+        if isinstance(r, dict) and r.get("status") in ("failed", "failed_inference_assertion")]
+    _cleanup_sql_failed = [
+        r for r in cleanup_sql_results
+        if isinstance(r, dict) and r.get("passed") is False and not r.get("skipped")]
+    _cleanup_skipped = [
+        r.get("details", "") for r in cleanup_sql_results
+        if isinstance(r, dict) and r.get("skipped")]
+    _cleanup_issue = bool(cleanup_failed or _cleanup_sql_failed)
     execution_report["summary"]["prep_failed"] = prep_failed
-    execution_report["summary"]["cleanup_failed"] = cleanup_failed
+    execution_report["summary"]["cleanup_failed"] = _cleanup_issue
+    execution_report["summary"]["cleanup_blocking"] = _cleanup_issue and not allow_cleanup_failure
+    execution_report["summary"]["cleanup_skipped"] = len(_cleanup_skipped)
+    if _cleanup_issue:
+        execution_report["cleanup_failure_detail"] = {
+            "failed_steps": _cleanup_step_failed,
+            "failed_sql": [r.get("details") or "清理 SQL 执行失败" for r in _cleanup_sql_failed],
+            "blocking": not allow_cleanup_failure,
+            "note": "清洗失败会残留脏数据，下一轮可能被采样首行命中串数据",
+        }
     # P0-7: 依赖未满足而跳过的步骤不计入失败，但需在汇总中可见
     execution_report["summary"]["skipped_dependency"] = sum(
         1 for s in execution_report["steps"] if s.get("status") == "skipped"
@@ -869,6 +906,15 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
     if (execution_report["final_status"] in ("passed", "passed_with_skips")
             and not _verified_steps and (_weak_steps or _not_verified_steps)):
         execution_report["final_status"] = "not_verified"
+
+    # R1：清洗失败影响结论。默认把「通过类」结论改判 cleanup_failed（退出码非 0），
+    # 但不掩盖已有的业务缺陷/失败结论；显式逃生口只降级为 advisory。
+    if _cleanup_issue:
+        if not allow_cleanup_failure:
+            if execution_report["final_status"] in ("passed", "passed_with_skips"):
+                execution_report["final_status"] = "cleanup_failed"
+        else:
+            execution_report["cleanup_failure_detail"]["advisory"] = True
 
     # Z1/Z2：数据侧取证记账（只在确有内容时输出，老场景报告字节不变）。
     # unavailable = 声明了 db_asserts 但查不了库/锚定值缺失；unanchored = 仅按期望值匹配。
@@ -1117,6 +1163,12 @@ def main() -> int:
     # N29 逃生口：默认严格（weak 仅 status_code 不算 verified）；显式开启则恢复历史口径
     parser.add_argument("--allow-weak-assertions", action="store_true",
                         help="降级逃生口：仅 status_code 的弱断言按 verified 记账（默认严格，不建议长期开启）")
+    # R2（验收口径 2）：DB 断言默认要求锚定本次链路，显式逃生口才恢复弱证据口径
+    parser.add_argument("--allow-unanchored-db-asserts", action="store_true",
+                        help="降级逃生口：允许无 anchor/时间窗的 DB 断言按弱证据执行（默认 fail closed）")
+    # R1：cleanup 失败默认影响结论，显式逃生口才恢复「只记日志」旧口径
+    parser.add_argument("--allow-cleanup-failure", action="store_true",
+                        help="降级逃生口：cleanup/teardown 清洗失败只记 advisory，不影响结论（默认阻断）")
     # K1：环境受阻归因档（默认开启）。502/503/504 与网关/代理错误页归 environment_unavailable，
     # 不计入缺陷率；--no-env-blocked-heuristic 恢复旧口径（一律 real_bug）。
     parser.add_argument("--no-env-blocked-heuristic", action="store_true",
@@ -1439,7 +1491,8 @@ def main() -> int:
         # Z4：执行前静态自检 —— 把重名/ctx 断链/缺 anchor/明文凭证提前暴露。
         # 只读检查，不替代运行期 needs_input / dependency_unresolved 门控。
         if args.preflight_lint:
-            _lint = lint_scenario(scenario)
+            _lint = lint_scenario(scenario,
+                                  require_anchor=not args.allow_unanchored_db_asserts)
             preflight_results.append({"file": sf, **_lint})
             for _f in _lint["findings"]:
                 _emit = log.error if _f["severity"] == "error" else log.warning
@@ -1468,7 +1521,9 @@ def main() -> int:
                               allow_weak_assertions=args.allow_weak_assertions,
                               env_blocked_heuristic=not args.no_env_blocked_heuristic,
                               allow_extract_deep_search=args.allow_extract_deep_search,
-                              data_provenance=args.data_provenance)
+                              data_provenance=args.data_provenance,
+                              require_db_anchor=not args.allow_unanchored_db_asserts,
+                              allow_cleanup_failure=args.allow_cleanup_failure)
         all_reports.append(report)
 
         for ek, cnt in report.get("evidence_distribution", {}).items():
@@ -1513,6 +1568,7 @@ def main() -> int:
         audit["preflight_lint"] = {
             "enabled": True,
             "strict": bool(args.strict_preflight),
+            "anchor_required": not args.allow_unanchored_db_asserts,
             "counts": _pf["counts"],
         }
         try:
@@ -1566,6 +1622,10 @@ def main() -> int:
         if (r.get("summary") or {}).get("observations", 0) > 0
         and (r.get("summary") or {}).get("defects", 0) == 0
     )
+    # R1：清洗失败（阻断级）场景单独统计，避免被编排层「仅质量告警」降级吞掉
+    cleanup_failed_scenarios = sum(
+        1 for r in all_reports
+        if (r.get("summary") or {}).get("cleanup_blocking"))
     # N1：缺陷 step 与观察 step 计数（供覆盖率/复盘消费）
     defect_steps = sum(1 for r in all_reports for s in r.get("steps", [])
                        if s.get("status") in ("failed", "failed_inference_assertion")
@@ -1634,6 +1694,7 @@ def main() -> int:
         "failed_scenarios": failed_scenarios,
         "not_verified_scenarios": not_verified_scenarios,
         "observed_scenarios": observed_scenarios,
+        "cleanup_failed_scenarios": cleanup_failed_scenarios,
         "scenario_pass_rate": round(passed_scenarios / max(len(all_reports), 1), 4),
         "total_steps": total_steps,
         "passed_steps": passed_steps,

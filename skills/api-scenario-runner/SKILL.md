@@ -80,7 +80,7 @@ version: "5.0"
 3. setup：api_double_check + db_cleanup_before
 4. prep 阶段：依赖准备链（register/login → create FK 资源）；失败则主链路 SKIPPED_PREP_FAILED
 5. Role 迭代：steps 主链路（旧版 teardown 语义保留）
-6. cleanup 阶段：反向依赖清理链（失败只记录，不改变结论）
+6. cleanup 阶段：反向依赖清理链（失败默认影响结论，见「数据与清洗门禁」）
 7. teardown：db_cleanup_after（仅 DELETE/UPDATE + 必须 WHERE）
 8. 每步：变量硬校验 → 请求 → assertions → extract(required) → db_asserts → Repair Agent
 9. 产出 execution_report + execution_audit + coverage_report
@@ -88,6 +88,11 @@ version: "5.0"
 
 **依赖链硬校验**：`${var}` 未解析时**不发送请求**，直接标记 `dependency_unresolved`；
 必需 extract 失败标记 `dependency_extract_failed`。两者都属于"串联问题"，不应误判为接口 bug。
+
+**数据与清洗门禁（R1/R2，验收口径 2）**：
+
+- `db_asserts` 默认必须锚定本次链路：有效 `anchor`（上游 producer 主键/时间窗），或自定义 `query` 带 `query_params` / `${ctx:...}` 链路引用。未锚定属弱证据，按 fail closed 记 `unavailable`（不计入通过，step 降级 `not_verified`），并在 `preflight_lint.json` 报 `db_assert_missing_anchor` error。逃生口 `--allow-unanchored-db-asserts`（编排层同名参数）恢复旧弱证据口径。
+- cleanup 步骤失败或 `db_cleanup_after` 执行失败（安全红线拒绝/执行异常）默认把「通过类」结论改判 `cleanup_failed`，`summary.cleanup_blocking=True`、`cleanup_failed_scenarios` 计入聚合报告，退出码非 0；已有业务缺陷结论不被掩盖。逃生口 `--allow-cleanup-failure` 降级为 advisory。仅 `skipped`（未配库/空 SQL）记 `summary.cleanup_skipped`，不误杀未配库项目。
 
 ## codegen 路径的步骤级报告
 

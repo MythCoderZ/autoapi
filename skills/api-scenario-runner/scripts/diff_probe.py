@@ -24,6 +24,7 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -81,9 +82,13 @@ def changed_line_stats(repo: str | None, diff_range: str | None) -> tuple[int, i
     """变更行数（added, removed）；不可用返回 (0, 0)，不阻断。"""
     if not repo or not diff_range:
         return 0, 0
+    # L3：range 先过语法校验，避免以 '-' 开头的值被 git 当成选项
+    raw_range = str(diff_range).strip()
+    if not raw_range or raw_range.startswith("-") or re.search(r"[\s\x00]", raw_range):
+        return 0, 0
     try:
         out = subprocess.run(
-            ["git", "-C", repo, "diff", "--numstat", diff_range],
+            ["git", "-C", repo, "diff", "--numstat", raw_range],
             capture_output=True, text=True, timeout=30, check=False,
         )
         added = removed = 0

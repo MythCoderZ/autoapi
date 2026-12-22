@@ -124,9 +124,15 @@ DB 写操作后自动追加 db_asserts（INSERT→exists, UPDATE→eq, DELETE→
 ### Step 8：产出 + 自检 + 待澄清项
 
 - scenario yaml 通过 `schemas/scenario_yaml.schema.json` 校验
-- `modeling_notes.md`（Mermaid 拓扑图 + evidence 分布）
+- `modeling_notes.md`（Mermaid 拓扑图 + evidence 分布 + 质量红线自检摘要）
 - `coverage_gap_report.md`（未覆盖接口/表/边）
 - `clarifications.md`（所有 inference/missing/conflicting/assumptions 集中列出）
+- `quality_redlines.json`（7 类质量红线可执行自检；`--strict-redlines` 命中一票否决项时返回 3）
+- `flow_data_constraints.json`（造数语义违规：枚举/状态前置被拒，唯一列弱证据需 data_precheck）
+
+**场景定位（第 10.5 节）**：人工确认 `flow_chains.yaml`（`scenarios/flow`）= 业务验收主路径；
+自动 ODG/CRUD/pairwise 场景 = 补充覆盖，不得冒充业务验收。定位写进 `modeling_notes.md`
+与 `quality_redlines.json.scenario_roles`。
 
 ## 推导规则清单
 
@@ -147,6 +153,8 @@ DB 写操作后自动追加 db_asserts（INSERT→exists, UPDATE→eq, DELETE→
 | R13 | 调用图传递影响回归链路 | ❌ → api-negative-scenario-modeler |
 | R14 | Evidence Contract 继承 | ✅ 本 Skill |
 | R15 | 隐式约束修正删除后 DB 断言（逻辑删除表应为「行仍在、标记置位」，默认开启，`--no-implicit-rules` 关闭） | ✅ 本 Skill |
+| R16 | 造数语义校验：枚举合法性/状态前置违规值不绑定 fixed，唯一列采样值标 `requires_precheck`；配置 `flow_db.yaml: state_constraints` | ✅ 本 Skill |
+| R17 | 质量红线可执行自检（`quality-red-lines.md` 7 类清单 + 一票否决项）；`--strict-redlines` 阻断 | ✅ 本 Skill |
 
 ## 模块索引
 
@@ -170,7 +178,8 @@ api-scenario-modeler/
 │   ├── quality-red-lines.md
 │   └── doubtful-points.md
 ├── scripts/
-│   └── pairwise.py                       ← Pairwise 算法实现
+│   ├── pairwise.py                       ← Pairwise 算法实现
+│   └── quality_redlines.py                ← R17 质量红线自检 / 场景定位
 └── examples/
     └── example_scenario.yaml
 ```

@@ -112,9 +112,29 @@ def get_git_file(repo: Path, rev: str, file_path: str) -> dict | None:
         return None
 
 
+_REV_RANGE_FORBIDDEN = re.compile(r"[\s\x00]")
+
+
+def validate_rev_range(rev_range: str) -> str:
+    """L3：revision range 合法性校验（git option injection 前置防线）。
+
+    `git diff --name-only <range> --` 里的 `--` 只能隔离 pathspec，无法阻止
+    以 `-` 开头的 range 被当成 git 选项（如 `--output=...`）。这里先做语法校验：
+    非空、不含空白/控制字符、不以 `-` 开头。
+    """
+    raw = (rev_range or "").strip()
+    if not raw:
+        raise RuntimeError("git range 为空，无法对比旧版契约")
+    if raw.startswith("-") or _REV_RANGE_FORBIDDEN.search(raw):
+        raise RuntimeError(
+            f"git range 非法（不得以 '-' 开头或包含空白）: {rev_range!r}")
+    return raw
+
+
 def get_git_diff_files(repo: Path, rev_range: str) -> set[str]:
     # P0-3：range 非法时不再静默返回空集合（会被当成"无变更"），由调用方显式报错。
-    output = run_git(repo, "diff", "--name-only", rev_range, "--")
+    # L3：先过语法校验，避免以 '-' 开头的 range 被 git 当成选项。
+    output = run_git(repo, "diff", "--name-only", validate_rev_range(rev_range), "--")
     return {line.strip() for line in output.splitlines() if line.strip()}
 
 
@@ -136,9 +156,7 @@ def resolve_git_base(repo: Path, rev_range: str) -> str:
       空 base 会让 `git show ":file"` 失败 → old={} → 全部接口被判为新增。
     - 单 revision：基准为该 revision 指向的提交。
     """
-    raw = (rev_range or "").strip()
-    if not raw:
-        raise RuntimeError("git range 为空，无法对比旧版契约")
+    raw = validate_rev_range(rev_range)
     if "..." in raw:
         left, _, right = raw.partition("...")
         left = left.strip() or "HEAD"

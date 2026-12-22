@@ -71,7 +71,7 @@ detect ──► impact ──┬──► model ──────┬──► 
 | negmodel | ✅ | input 里声明 |
 | execute | ✅ | input 里声明 或 mode 未设置 |
 
-**fingerprint 字段**（checkpoint_policy）：`backend_path`, `frontend_path`, `git_diff_range`。这三个不变 → 认为 detect/impact 的产物有效，可以跳过。
+**fingerprint 字段**（checkpoint_policy）：`backend_path`, `frontend_path`, `pipeline_mode`, `git_diff_range`, `change_context_path`, `focus_files`, `user_stories`, `flow_chains`, `runner_mode`, `framework`，以及**代码版本**（`git rev-parse HEAD` + merge-base sha）。任一变化 → detect/impact 的产物失效，必须重跑（`invalidate_on_change`）；同一分支的新提交同样会让指纹变化，不会被 `--from-step` 复用。
 
 ## Failure 策略
 
@@ -97,6 +97,23 @@ detect ──► impact ──┬──► model ──────┬──► 
 - 被跳过阶段若产物缺失则**明确报错退出，不静默复用**（detector→3、analyzer→4、modeler→6、neg-modeler→7）。
 - 上游阶段复用受 checkpoint 指纹约束：`checkpoint.json` 的配置指纹与当前输入不一致时，忽略跳过标志并重新执行该阶段（`invalidate_on_change`）。
 - 复用仍受 E1 产物新鲜度门禁约束（`odg/enriched` 不得早于 registry、场景不得早于 analyzer 产物）；可用 `--allow-stale` 降级为只告警。
+- 本轮已重新生成的场景不做清单 digest 比对（只有「复用/跳过」的场景才按 digest 校验），因此「上游真实变更 + 下游已重建」的正常二次运行不会被误判为 stale。
+
+## 门禁口径（绿灯可信）
+
+| 触发 | 默认 | 逃生口 |
+|---|---|---|
+| 产出物门禁 error（占位符/无断言/引用失真/报告不自洽） | 阻断并返回 3 | `--no-strict-artifacts` 降级为告警 |
+| 真实缺陷（`real_bug` / `defect_found` / `failed`） | 阻断 | 无（必须修复） |
+| 观察项失败（`unknown` 分类：非 5xx 状态码不匹配、DB-only 失败等） | 计入 `gate_decision.blockers` | `--allow-observations` 降级为 advisory |
+| `not_verified`（零有效断言/弱证据） | 只记 advisory | — |
+| DB 断言未锚定本次链路（无 anchor/时间窗） | `unavailable` 弱证据 fail closed，不计入通过 | `--allow-unanchored-db-asserts` 降级 |
+| cleanup / teardown 清洗失败 | 场景 `cleanup_failed`，计入 `failed_scenarios` 并阻断 | `--allow-cleanup-failure` 降级为 advisory |
+| 模型质量红线一票否决项 | 只产出 `quality_redlines.json`，不阻断 | `--strict-redlines` 启用阻断（rc 3） |
+
+- DB 断言失败（HTTP 断言通过、落库数据与契约不一致）计入 `real_bug`，不再被降级为 `passed_with_skips`。
+- 清洗失败不会被「仅质量告警」降级：聚合报告的 `cleanup_failed_scenarios` 会让编排层保持阻断。
+
 
 ## 报告与人工闭环（L4 / L6）
 

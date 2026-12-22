@@ -5,6 +5,7 @@
   "description": "接口依赖显式图，由 api-impact-analyzer Step 2 产出。v5 新增 P1-3 MoreST Resource 节点建模。",
   "type": "object",
   "required": ["nodes", "edges", "topological_order"],
+  "additionalProperties": false,
   "properties": {
     "evidence_audit": {
       "type": "object",
@@ -22,6 +23,7 @@
       "items": {
         "type": "object",
         "required": ["id"],
+        "additionalProperties": false,
         "properties": {
           "id": { "type": "string" },
           "type": { "type": "string", "enum": ["api", "db_table", "external", "auth", "async", "negative", "setup", "cleanup"] },
@@ -59,6 +61,7 @@
       "items": {
         "type": "object",
         "required": ["from", "to", "type"],
+        "additionalProperties": false,
         "properties": {
           "from": { "type": "string" },
           "to":   { "type": "string" },
@@ -99,7 +102,25 @@
             "description": "P1-3：resource_same_table / resource_fk_chain 边引用的 resource 节点 id"
           },
           "from_table": { "type": "string" },
-          "to_table": { "type": "string" }
+          "to_table": { "type": "string" },
+          "table": { "type": "string", "description": "db_* 边涉及的物理表" },
+          "match_method": { "type": "string", "description": "param_match 边的匹配方法（synonym/ngram_jaccard 等）" },
+          "via": { "type": "string", "description": "推断路径（same_table / same_entity 等）" },
+          "evidence": { "type": "string", "description": "证据摘要（lightweight_call_graph 复用同名字段）" },
+          "state": {
+            "type": "string",
+            "description": "外部检查 verdict：unverified / supported / rejected / flaky",
+            "default": "unverified"
+          },
+          "previous_state": { "type": "string", "description": "状态迁移前的 verdict" },
+          "state_reason": { "type": "string", "description": "状态停留在 unverified 的原因" },
+          "verifier": { "type": ["string", "null"], "description": "产生 verdict 的检查（probe/execution/human）" },
+          "authority": { "type": "string", "description": "有权迁移该边状态的来源（static-rule/policy/human）" },
+          "expected_observation": { "type": "string", "description": "该边成立时应观察到的外部现象（可证伪声明）" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "exec_success_rate": { "type": "number", "description": "执行反馈成功率" },
+          "exec_appearances": { "type": "integer", "description": "执行反馈中被观测次数" },
+          "exec_wilson_lower_bound": { "type": "number", "description": "执行反馈 Wilson 下界" }
         }
       }
     },
@@ -154,6 +175,7 @@
     "lightweight_call_graph": {
       "type": "object",
       "description": "collect_repository_impact.py 轻量级调用图补充",
+      "additionalProperties": false,
       "properties": {
         "nodes": {
           "type": "array",
@@ -163,6 +185,7 @@
           "type": "array",
           "items": {
             "type": "object",
+            "additionalProperties": false,
             "properties": {
               "from": { "type": "string" },
               "to": { "type": "string" },
@@ -170,6 +193,8 @@
               "confidence": {
                 "type": ["string", "number"]
               },
+              "source": { "type": "string" },
+              "evidence": { "type": "string" },
               "caller": { "type": "string" },
               "callee": { "type": "string" },
               "evidence_kind": {

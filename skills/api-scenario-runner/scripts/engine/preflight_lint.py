@@ -142,16 +142,30 @@ def _check_ctx_refs(scenario: dict, ordered: list[tuple[str, dict]]) -> list[dic
     return findings
 
 
-def _check_db_anchor(ordered: list[tuple[str, dict]]) -> list[dict]:
+def _check_db_anchor(ordered: list[tuple[str, dict]],
+                     require_anchor: bool = True) -> list[dict]:
+    """R2：DB 断言默认要求锚定本次链路，缺 anchor 为阻断级（error）。
+
+    --allow-unanchored-db-asserts 显式降级时回到 warning（历史口径），
+    运行期仍会按弱证据记账，避免「告警了但报告照常通过」的两套真相。
+    """
     findings: list[dict] = []
     for _phase, step in ordered:
         for da in step.get("db_asserts") or []:
             if not isinstance(da, dict) or da.get("anchor"):
                 continue
+            _query_anchored = bool(da.get("query")) and (
+                bool(da.get("query_params")) or "${ctx:" in str(da.get("query")))
+            if _query_anchored:
+                continue
             findings.append(_finding(
-                "db_assert_missing_anchor", "warning", step.get("name") or "",
-                f"db_asserts({da.get('table') or da.get('query') or '-'}) 未声明 anchor："
-                "仅按期望值匹配，历史残留数据也可能命中",
+                "db_assert_missing_anchor",
+                "error" if require_anchor else "warning",
+                step.get("name") or "",
+                f"db_asserts({da.get('table') or da.get('query') or '-'}) 未声明 anchor/时间窗："
+                "仅按期望值匹配，历史残留数据也可能命中"
+                + ("（fail closed：运行期记 unavailable，不计入通过）" if require_anchor else
+                   "（已显式降级为弱证据）"),
             ))
     return findings
 
@@ -199,19 +213,21 @@ def _check_secrets(scenario: dict, config_files: dict[str, str] | None) -> list[
     return findings
 
 
-def lint_scenario(scenario: dict, config_files: dict[str, str] | None = None) -> dict:
+def lint_scenario(scenario: dict, config_files: dict[str, str] | None = None,
+                  require_anchor: bool = True) -> dict:
     """对单个场景执行只读 lint，返回 {scenario_id, findings, counts, passed}。"""
     ordered = _flat_steps(scenario)
     findings: list[dict] = []
     findings.extend(_check_duplicate_steps(ordered))
     findings.extend(_check_ctx_refs(scenario, ordered))
-    findings.extend(_check_db_anchor(ordered))
+    findings.extend(_check_db_anchor(ordered, require_anchor))
     findings.extend(_check_secrets(scenario, config_files))
     counts = summarize_findings(findings)
     return {
         "scenario_id": scenario.get("scenario_id", ""),
         "findings": findings,
         "counts": counts,
+        "anchor_required": require_anchor,
         # passed 仅表示"没有阻断级问题"；warning 仍会输出但不阻断
         "passed": counts.get("error", 0) == 0,
     }
