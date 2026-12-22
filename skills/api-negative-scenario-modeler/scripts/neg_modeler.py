@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import glob as glob_mod
 import json
 import logging
@@ -99,7 +100,8 @@ def _focus_regex(pattern: str) -> "re.Pattern[str] | None":
 
 
 def build_negative_scenarios(registry: dict, odg: dict,
-                             focus_apis: list[str] | None) -> tuple[list[dict], list[dict]]:
+                             focus_apis: list[str] | None,
+                             business_rules: list[dict] | None = None) -> tuple[list[dict], list[dict]]:
     """返回 (negative_scenarios, regression_scenarios)。"""
     intfs = registry["interfaces"]
     if focus_apis:
@@ -115,7 +117,7 @@ def build_negative_scenarios(registry: dict, odg: dict,
     regression_scenarios = []
 
     for intf in intfs:
-        neg_sc = _build_interface_negative_scenario(intf, registry)
+        neg_sc = _build_interface_negative_scenario(intf, registry, business_rules)
         if neg_sc:
             negative_scenarios.append(neg_sc)
 
@@ -380,13 +382,120 @@ def _is_rule_applicable(intf: dict, nr: dict, registry: dict | None = None) -> b
     return True
 
 
-def _build_interface_negative_scenario(intf: dict, registry: dict) -> dict | None:
+# ── 业务状态机反例（声明式规则）──────────────────────────────────────
+# patterns/bad-cases.md 的 N1~N10 覆盖校验/鉴权/内容类型/幂等语义，不覆盖
+# 「已支付订单不可取消」「重复审批」这类业务状态迁移风险。这里提供声明式入口：
+# 业务方用 YAML 声明 API + 前置状态 + 期望拒绝，由 neg_modeler 转成负向 step。
+_BIZ_STATE_RULE = "BIZ_STATE"
+
+
+def load_business_state_rules(path: str | None) -> list[dict]:
+    """读取业务状态机反例规则；文件缺失/格式错误一律 fail closed（抛 ValueError）。"""
+    if not path:
+        return []
+    p = Path(path)
+    if not p.is_file():
+        raise ValueError(f"business_state_rules 文件不存在: {path}")
+    try:
+        raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ValueError(f"business_state_rules 解析失败: {path} ({exc})") from exc
+    rules = raw.get("rules") if isinstance(raw, dict) else raw
+    if rules is None:
+        return []
+    if not isinstance(rules, list):
+        raise ValueError("business_state_rules 需为 {rules: [...]} 或规则数组")
+    out: list[dict] = []
+    for idx, rule in enumerate(rules):
+        if not isinstance(rule, dict) or not (rule.get("api") or rule.get("api_pattern")):
+            raise ValueError(f"business_state_rules 第 {idx + 1} 条缺少 api 字段")
+        # 数值字段在加载期校验，避免运行到 step 生成时才抛未捕获异常
+        for field in ("expected_status", "expected_biz_code"):
+            if field not in rule or rule[field] is None:
+                continue
+            try:
+                int(rule[field])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"business_state_rules 第 {idx + 1} 条 {field} 需为整数: {rule[field]!r}"
+                ) from exc
+        out.append(rule)
+    return out
+
+
+def _biz_rule_matches_intf(rule: dict, intf: dict) -> bool:
+    pattern = str(rule.get("api") or rule.get("api_pattern") or "").strip()
+    if not pattern:
+        return False
+    api_id = str(intf.get("id") or "")
+    target = f"{intf.get('method', '')} {intf.get('full_path', '')}"
+    if pattern in (api_id, target):
+        return True
+    # api_exact：只按 Method+Path / 接口 id 精确匹配，关掉子串兜底。
+    # 否则 "POST /api/orders" 会误命中 /api/orders/{id}/pay 等同前缀接口，
+    # 把「下架商品不可下单」的断言塞进支付接口的负向场景里。
+    if rule.get("api_exact"):
+        return False
+    if any(ch in pattern for ch in "*?["):
+        return fnmatch.fnmatch(target, pattern) or fnmatch.fnmatch(api_id, pattern)
+    return pattern in api_id or pattern in target
+
+
+def _business_state_neg_rules(rule: dict, intf: dict, idx: int) -> list[dict]:
+    """把一条业务状态规则转成 neg_modeler 可消费的负向规则。"""
+    if not _biz_rule_matches_intf(rule, intf):
+        return []
+    rid = str(rule.get("id") or rule.get("rule_id") or f"BS{idx + 1:03d}")
+    precondition = str(rule.get("precondition") or "").strip()
+    desc = str(rule.get("description") or rule.get("title") or rid)
+    if precondition:
+        # 前置状态写进 description：runner 不执行任意状态构造，需由 flow/种子数据准备
+        desc = f"{desc}（前置状态：{precondition}）"
+    return [{
+        "rule": _BIZ_STATE_RULE,
+        "variant": rid,
+        "description": desc,
+        "param_override": {
+            "path": rule.get("path") or intf["full_path"],
+            "method": rule.get("method") or intf["method"],
+        },
+        "expected_status": int(rule.get("expected_status") or 400),
+        "body_override": rule.get("body") or rule.get("body_override") or {},
+        "evidence": f"业务状态机规则 {rid}" + (f"；{precondition}" if precondition else ""),
+        # 业务规则来自人工声明，属 plan 级证据：可执行但需人工确认前置状态确实成立
+        "evidence_kind": "plan",
+        "risk_level": rule.get("risk_level") or "P0",
+        # 精确业务码：body_code 项目据此断言 $.code == <code>，避免「参数校验失败」
+        # 被当成「正确拒绝了状态迁移」的假绿；非 body_code 项目忽略该字段。
+        "expected_biz_code": rule.get("expected_biz_code"),
+    }]
+
+
+def business_state_audit(business_rules: list[dict], registry: dict) -> dict:
+    """规则覆盖审计：哪些规则命中接口、哪些没命中（需补 api 写法）。"""
+    matched: list[dict] = []
+    unmatched: list[dict] = []
+    for idx, rule in enumerate(business_rules or []):
+        rid = str(rule.get("id") or rule.get("rule_id") or f"BS{idx + 1:03d}")
+        apis = [i["id"] for i in registry.get("interfaces", [])
+                if _biz_rule_matches_intf(rule, i)]
+        (matched if apis else unmatched).append(
+            {"id": rid, "api": rule.get("api") or rule.get("api_pattern"),
+             "matched_apis": apis})
+    return {"total": len(business_rules or []), "matched": matched, "unmatched": unmatched}
+
+
+def _build_interface_negative_scenario(intf: dict, registry: dict,
+                                       business_rules: list[dict] | None = None) -> dict | None:
     negs = list(intf.get("negative_scenarios", []) or [])
     negs.extend(_inject_exception_neg_rules(intf))
     # pro H：请求层基础规范负向规则（N9 Content-Type / N10 必选头），仅补 N1~N8 未覆盖项
     negs.extend(_inject_request_layer_neg_rules(intf))
     # Z3：「空串 ≠ 不传字段」—— @NotBlank/@NotEmpty 字段的独立拒绝分支
     negs.extend(_inject_blank_variant_neg_rules(intf))
+    # 业务状态机风险（声明式）：人工声明的「已支付不可取消」类规则
+    for br_idx, br in enumerate(business_rules or []):
+        negs.extend(_business_state_neg_rules(br, intf, br_idx))
     # P0-5: 过滤不适用于当前接口的负向规则
     negs = [nr for nr in negs if _is_rule_applicable(intf, nr, registry)]
     # N8_001 必须带 method_override 才有意义（analyzer 无法找到未注册方法时会置空）
@@ -706,6 +815,20 @@ def _negative_step_skeleton(intf: dict, nr: dict, idx: int, registry: dict,
     desc = nr.get("description", rule_code)
     expected_status = nr.get("expected_status", 400)
 
+    assertions = _negative_assertions(registry, expected_status, rule_code)
+    biz_code = nr.get("expected_biz_code")
+    # 业务状态机反例必须按「期望的业务原因」拒绝：body_code 项目把默认的
+    # 「code != success」收紧为「code == expected_biz_code」。否则前置状态没造出来、
+    # 请求被参数校验挡掉（40001）也会算通过，正是这类规则要抓的假绿。
+    if rule_code == _BIZ_STATE_RULE and biz_code is not None \
+            and (registry.get("http_status") or {}).get("strategy") == "body_code":
+        code_field = (registry.get("response_format") or {}).get("code_field") or "code"
+        assertions["jsonpath"] = [{
+            "path": f"$.{code_field}", "operator": "eq", "expected": int(biz_code),
+            "message": (f"业务状态机反例应返回业务码 {biz_code}；其他错误码说明前置状态未成立或"
+                        "拒绝原因不符，不能算正确拒绝"),
+        }]
+
     step = {
         "name": f"neg_{rule_code}_{idx}",
         "method": method,
@@ -715,10 +838,11 @@ def _negative_step_skeleton(intf: dict, nr: dict, idx: int, registry: dict,
         "request": {
             "headers": {"Content-Type": "application/json"},
         },
-        "assertions": _negative_assertions(registry, expected_status, rule_code),
+        "assertions": assertions,
         "on_failure": "continue",
-        # P1-5: 负向规则是基于源码/经验的推断，失败只记录不判定
-        "evidence_kind": "inference",
+        # P1-5: 负向规则是基于源码/经验的推断，失败只记录不判定；
+        # 业务状态机规则（BIZ_STATE）由人工声明，允许标注 plan 级证据。
+        "evidence_kind": nr.get("evidence_kind") or "inference",
         # P0（Awesome QA Skills）：负向规则是待验证的推断候选，运行前标记 not_run，
         # 并给出风险等级（负向规则默认 P1，N2 鉴权/N5-N6 参数破坏 P0）。
         # P2-2: 优先读显式 risk_level 元数据，回退到 N2/N5/N6 前缀（向后兼容）。
@@ -728,7 +852,11 @@ def _negative_step_skeleton(intf: dict, nr: dict, idx: int, registry: dict,
         # P1（Awesome QA Skills）：发现可交接性——每个负向 step 声明其验证方法与关闭条件，
         # 让下一位同事能从发现回到来源、执行一项能改变结论的动作。
         "validation_method": _validation_method_for_rule(rule_code),
-        "close_condition": f"接口对 {rule_code} 负向输入返回拒绝（业务码非成功或 4xx/5xx）",
+        "close_condition": (
+            f"接口对 {rule_code} 负向输入返回业务码 {biz_code}（前置状态已由 flow/种子数据准备）"
+            if rule_code == _BIZ_STATE_RULE and biz_code is not None
+            else f"接口对 {rule_code} 负向输入返回拒绝（业务码非成功或 4xx/5xx）"
+        ),
         "tags": ["negative", rule_code],
         # P2-3: 负向规则前提可满足性 —— 运行期复核依据。
         # reproducible: 前提成立，可确定性触发拒绝；condition_unknown: 依赖运行期
@@ -783,7 +911,10 @@ def _apply_negative_step_body(step: dict, intf: dict, nr: dict,
     if not body_allowed:
         return
     rule = nr.get("rule", "")
-    if rule == "N1_004":
+    if rule == _BIZ_STATE_RULE:
+        # 业务状态机反例：请求体由业务规则声明（通常为触发状态迁移的合法业务参数）
+        step["request"]["body"] = dict(nr.get("body_override") or {})
+    elif rule == "N1_004":
         # Z3：字段照常出现，仅把值置为空串/空白串，命中"存在但空白"的拒绝分支
         blank_body: dict = {}
         for tgt in nr.get("blank_fields") or []:
@@ -1245,6 +1376,9 @@ def main() -> int:
     ap.add_argument("--odg", required=True, help="odg.json")
     ap.add_argument("--change-context", default=None, help="change_context.json")
     ap.add_argument("--focus", default=None, help="聚焦接口")
+    ap.add_argument("--business-state-rules", default=None,
+                    help="业务状态机反例规则 YAML（声明式，如「已支付订单不可取消」）；"
+                         "内置 16 条规则见 patterns/business_state_rules.yaml")
     ap.add_argument("--output", required=True, help="输出目录")
     args = ap.parse_args()
 
@@ -1301,7 +1435,22 @@ def main() -> int:
     log.info("focus_apis: %s", focus_apis if focus_apis else "全量")
 
     log.info("构建负向 + 回归场景")
-    negative, regression = build_negative_scenarios(registry, odg, focus_apis)
+    try:
+        business_rules = load_business_state_rules(args.business_state_rules)
+    except ValueError as exc:
+        log.error("业务状态机规则不可用（fail closed，rc=3）: %s", exc)
+        return 3
+    if business_rules:
+        log.info("  业务状态机反例规则 %d 条", len(business_rules))
+    negative, regression = build_negative_scenarios(registry, odg, focus_apis,
+                                                    business_rules)
+    if business_rules:
+        audit = business_state_audit(business_rules, registry)
+        (out_dir / "business_state_rules.json").write_text(
+            json.dumps(audit, ensure_ascii=False, indent=2), encoding="utf-8")
+        for item in audit["unmatched"]:
+            log.warning("  业务规则未命中任何接口（需检查 api 写法）: %s ← %s",
+                        item["id"], item["api"])
 
     def _unique_by_id(scenes: list[dict]) -> list[dict]:
         """B6：registry 重复接口会生成同 scenario_id 的重复场景，落盘只需一次。"""

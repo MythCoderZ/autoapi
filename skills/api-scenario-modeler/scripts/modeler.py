@@ -57,6 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from pairwise import (
         generate_pairwise,
+        generate_pairwise_constrained_meta as _pairwise_meta_constrained,
         generate_pairwise_meta as _pairwise_meta,
         load_params_from_registry,
     )
@@ -66,6 +67,9 @@ except ImportError:
 
     def _pairwise_meta(params, **_kwargs):
         return {"combinations": [], "degraded": False, "note": ""}
+
+    def _pairwise_meta_constrained(params, **_kwargs):
+        return {"combinations": [], "degraded": False, "note": "", "algorithm": "none"}
 
 
 def _load_json(fp: str) -> dict:
@@ -326,6 +330,21 @@ def parse_user_stories(path: str) -> list[dict]:
 
 # ── Step 1~3: odg_topology 策略主链路场景生成 ────────────────────────
 
+def _demote_priority_without_db_asserts(scenario: dict) -> None:
+    """无 DB 写证据的场景不得冒充 P0（红线一票否决：P0 必须有 DB 断言）。
+
+    纯读接口（GET echo/stat/public）、缓存/文件/令牌类操作没有可断言的落库结果，
+    硬塞 db_asserts 只会制造假证据。按证据能力降为 P1，tags 同步，声明与实现一致。
+    """
+    if str(scenario.get("priority") or "") != "P0":
+        return
+    if any(st.get("db_asserts") for st in scenario.get("steps") or []):
+        return
+    scenario["priority"] = "P1"
+    scenario["tags"] = ["P1" if t == "P0" else t
+                        for t in (scenario.get("tags") or [])]
+
+
 def generate_odg_topology_scenario(interfaces: list[dict], odg: dict, registry: dict) -> list[dict]:
     """按 entity 分组生成独立 CRUD 链路场景 + 公共 auth 前置场景。
 
@@ -360,6 +379,7 @@ def generate_odg_topology_scenario(interfaces: list[dict], odg: dict, registry: 
             odg=odg,
         )
         auth_scenario["on_failure"] = "abort"
+        _demote_priority_without_db_asserts(auth_scenario)
         scenarios.append(auth_scenario)
 
     entities: dict[str, list[dict]] = {}
@@ -390,6 +410,7 @@ def generate_odg_topology_scenario(interfaces: list[dict], odg: dict, registry: 
             odg=odg,
         )
         sc["on_failure"] = "continue"
+        _demote_priority_without_db_asserts(sc)
         scenarios.append(sc)
 
     if not scenarios and auth_intfs:
@@ -544,13 +565,15 @@ def _build_extra_role_configs(auth_flow: dict, interfaces: list[dict], roles: li
 def _build_scenario_yaml(scenario_id: str, description: str, priority: str,
                           tags: list[str], interfaces: list[dict],
                           registry: dict, odg: dict,
-                          resource_prep: bool = True) -> dict:
-    auth_flow = registry.get("auth_flow", {})
+                          resource_prep: bool = True,
+                          skip_auth: bool = False) -> dict:
+    # functional_binding：actor=unauthenticated 时不注入 token/登录/注册前置，
+    # 按匿名请求编排（校验服务端确实拒绝匿名访问）。
+    auth_flow = {} if skip_auth else registry.get("auth_flow", {})
     auth_intfs = [i for i in interfaces if not i.get("auth_required")]
-    protected_intfs = [i for i in interfaces if i.get("auth_required")]
-    has_auth = bool(auth_flow.get("login_endpoint") or auth_intfs)
+    has_auth = (not skip_auth) and bool(auth_flow.get("login_endpoint") or auth_intfs)
     # 前置注册步骤（无验证码的 register 接口）；存在时 codegen 不再重复注册
-    prep_steps = _build_prep_steps(auth_flow, interfaces, registry)
+    prep_steps = [] if skip_auth else _build_prep_steps(auth_flow, interfaces, registry)
 
     # P1-2: 凭证不再用 literal "test-user-{uuid}"（引擎不会替换），改为变量引用
     variables = [
@@ -1709,86 +1732,400 @@ def _build_default_body(intf: dict, registry: dict | None = None,
 
 
 # ── Step 4: functional_binding 策略 ──────────────────────────────────
+# patterns/functional-scenario-binding.md 契约（v6）：
+#   1) action + entity 三层匹配：method+path 直配 → annotation+DB 操作 → ODG 邻居回退
+#   2) ODG 依赖链补齐为 prep steps；补齐后成环 → 整条 story 进 clarifications，不产场景
+#   3) story 顺序优先，ODG 只做子拓扑校验（违反只记澄清，不重排）
+#   4) actor=unauthenticated → 跳过 auth 注入；未声明 actor → 按 auth_required 推断
+#   5) bindings（story_steps/prep_added/unmatched_entities/odg_cycle_detected）
+#      + scenarios/functional/_story_index.yaml 索引
 
-def generate_functional_scenarios(stories: list[dict], registry: dict, odg: dict) -> list[dict]:
-    scenarios = []
+_ACTION_METHODS: dict[str, tuple[str, ...]] = {
+    "create": ("POST",), "add": ("POST",), "submit": ("POST",), "register": ("POST",),
+    "login": ("POST",), "upload": ("POST",),
+    "read": ("GET",), "get": ("GET",), "list": ("GET",), "browse": ("GET",),
+    "query": ("GET",), "search": ("GET",), "download": ("GET",),
+    "update": ("PUT", "PATCH"), "edit": ("PUT", "PATCH"), "modify": ("PUT", "PATCH"),
+    "pay": ("POST", "PUT", "PATCH"),
+    "cancel": ("DELETE", "PUT", "PATCH"),
+    "delete": ("DELETE",), "remove": ("DELETE",),
+}
+# Layer 2：action 意图 → 允许的 DB 操作（annotation 与 db_operations 协同判定）
+_ACTION_DB_OPS: dict[str, set[str]] = {
+    "create": {"INSERT"}, "add": {"INSERT"}, "submit": {"INSERT"}, "register": {"INSERT"},
+    "update": {"UPDATE"}, "edit": {"UPDATE"}, "modify": {"UPDATE"},
+    "pay": {"UPDATE", "INSERT"}, "cancel": {"UPDATE", "DELETE"},
+    "delete": {"DELETE"}, "remove": {"DELETE"},
+}
+# 视为「数据/参数前置依赖」的 ODG 边；auth_* 由 roles 登录阶梯负责，不算 prep
+_DEP_EDGE_TYPES = {"db_write", "db_write_read", "db_read", "param_match",
+                   "param_inferred", "fk_reference"}
+_UNAUTHENTICATED = {"unauthenticated", "anonymous", "guest", "noauth", "none"}
+_NON_ENTITY_PATH_SEGMENTS = {"api", "v1", "v2", "v3", "rest"}
+# prep 步骤排序：拓扑序里不存在的节点排到最后（保持稳定排序）
+_TOPO_UNKNOWN_INDEX = 10 ** 6
+
+
+def _norm_token(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(text or "").lower()).strip("_")
+
+
+def _singular_variants(token: str) -> set[str]:
+    """英文复数归一（orders→order、addresses→address、categories→category）。"""
+    out = {token}
+    if len(token) > 4 and token.endswith("ies"):
+        out.add(token[:-3] + "y")
+    elif len(token) > 3 and token.endswith(("ses", "xes", "zes", "ches", "shes")):
+        out.add(token[:-2])
+    elif len(token) > 3 and token.endswith("es"):
+        out.update({token[:-1], token[:-2]})
+    elif len(token) > 2 and token.endswith("s") and not token.endswith(("ss", "us", "is")):
+        out.add(token[:-1])
+    return {t for t in out if t}
+
+
+def _intf_entity_tokens(intf: dict) -> set[str]:
+    """接口实体词：路径段 + 物理表名（排除 api/v1 与路径参数段）。"""
+    tokens: set[str] = set()
+    for seg in str(intf.get("full_path") or "").split("/"):
+        seg = seg.strip()
+        if not seg or seg.startswith("{") or seg.isdigit():
+            continue
+        tokens.add(_norm_token(seg))
+    for touch in ((intf.get("db") or {}).get("tables_touched") or []):
+        if isinstance(touch, dict) and touch.get("table"):
+            tokens.add(_norm_token(touch["table"]))
+    return {t for t in tokens if t and t not in _NON_ENTITY_PATH_SEGMENTS}
+
+
+def _entity_matches(entity: str, intf: dict) -> bool:
+    ent = _norm_token(entity)
+    if not ent:
+        return False
+    tokens = _intf_entity_tokens(intf)
+    if not tokens:
+        return False
+    for variant in _singular_variants(ent):
+        for token in tokens:
+            if variant == token or variant in _singular_variants(token):
+                return True
+    # 复合实体（cart_item）按词匹配：所有词都要出现在路径段/表名里
+    words = [w for w in ent.split("_") if w]
+    if len(words) > 1:
+        return all(any(w == t or w in _singular_variants(t) for t in tokens) for w in words)
+    return any(ent in t for t in tokens)
+
+
+def _intf_db_ops(intf: dict) -> set[str]:
+    return {(t.get("operation") or "").upper()
+            for t in ((intf.get("db") or {}).get("tables_touched") or [])
+            if isinstance(t, dict) and t.get("operation")}
+
+
+def _match_step_interfaces(step: dict, all_intfs: list[dict], picked_ids: set[str],
+                           dep_adj: dict[str, set[str]]) -> tuple[list[dict], int]:
+    """三层匹配单个 story step，返回 (候选接口列表, 命中层级 1/2/3/0)。"""
+    entity = step.get("entity") or step.get("resource") or ""
+    action = str(step.get("action") or "").strip().lower()
+    methods = _ACTION_METHODS.get(action)
+    by_id = {i.get("id"): i for i in all_intfs}
+
+    def _sort_key(intf: dict) -> tuple:
+        return (0 if not methods or str(intf.get("method", "")).upper() in methods else 1,
+                len(str(intf.get("full_path") or "")), str(intf.get("id") or ""))
+
+    # Layer 1：entity + method 直配（最精确）
+    layer1 = [i for i in all_intfs
+              if _entity_matches(entity, i)
+              and (not methods or str(i.get("method", "")).upper() in methods)]
+    if layer1:
+        return sorted(layer1, key=_sort_key), 1
+
+    # Layer 2：annotation + DB 操作匹配（action 意图 ↔ INSERT/UPDATE/DELETE/READ）
+    want_ops = _ACTION_DB_OPS.get(action)
+    layer2: list[dict] = []
+    for intf in all_intfs:
+        if not _entity_matches(entity, intf):
+            continue
+        ops = _intf_db_ops(intf)
+        ann = " ".join(intf.get("annotation_sources") or []).lower()
+        if want_ops and ops & want_ops:
+            layer2.append(intf)
+        elif action in ("read", "get", "list", "browse", "query", "search") \
+                and not ops and "getmapping" in ann:
+            layer2.append(intf)
+    if layer2:
+        return sorted(layer2, key=_sort_key), 2
+
+    # Layer 3：ODG 邻居回退（与 entity 同表的邻居，按 action 意图取最近的）
+    neighbor_ids: set[str] = set()
+    for pid in picked_ids:
+        neighbor_ids |= dep_adj.get(pid, set())
+    cands = [by_id[n] for n in neighbor_ids
+             if n in by_id and n not in picked_ids and _entity_matches(entity, by_id[n])]
+    if cands:
+        if methods:
+            by_method = [i for i in cands
+                         if str(i.get("method", "")).upper() in methods]
+            cands = by_method or cands
+        return sorted(cands, key=_sort_key), 3
+    return [], 0
+
+
+def _dep_graph(odg: dict) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """从 ODG 提取数据/参数依赖：返回 (前置依赖表 to→{from...}, 无向邻居表)。"""
+    upstream: dict[str, set[str]] = {}
+    neighbors: dict[str, set[str]] = {}
+    for edge in (odg or {}).get("edges") or []:
+        if not isinstance(edge, dict) or edge.get("type") not in _DEP_EDGE_TYPES:
+            continue
+        frm, to = str(edge.get("from") or ""), str(edge.get("to") or "")
+        if not frm or not to or frm == to:
+            continue
+        upstream.setdefault(to, set()).add(frm)
+        neighbors.setdefault(to, set()).add(frm)
+        neighbors.setdefault(frm, set()).add(to)
+    return upstream, neighbors
+
+
+def _topo_index(odg: dict) -> dict[str, int]:
+    return {str(aid): idx for idx, aid in enumerate((odg or {}).get("topological_order") or [])}
+
+
+def _has_cycle(nodes: set[str], upstream: dict[str, set[str]]) -> bool:
+    """迭代 DFS 判环（限定 nodes 子图），避免深图递归。"""
+    WHITE, GRAY, BLACK = 0, 1, 2
+    color = {n: WHITE for n in nodes}
+
+    def _children(node: str) -> list[str]:
+        return [p for p in upstream.get(node, ()) if p in nodes]
+
+    for start in nodes:
+        if color[start] != WHITE:
+            continue
+        color[start] = GRAY
+        stack: list[tuple[str, Any]] = [(start, iter(_children(start)))]
+        while stack:
+            node, iterator = stack[-1]
+            advanced = False
+            for child in iterator:
+                state = color.get(child, BLACK)
+                if state == GRAY:
+                    return True
+                if state == WHITE:
+                    color[child] = GRAY
+                    stack.append((child, iter(_children(child))))
+                    advanced = True
+                    break
+            if not advanced:
+                color[node] = BLACK
+                stack.pop()
+    return False
+
+
+def _expand_prep(selected_ids: set[str], upstream: dict[str, set[str]],
+                 topo_idx: dict[str, int]) -> tuple[list[str], bool]:
+    """ODG 依赖闭包补齐：返回 (按 ODG 拓扑排序的 prep id, 是否成环)。"""
+    prep: set[str] = set()
+    frontier = list(selected_ids)
+    while frontier:
+        current = frontier.pop()
+        for dep in upstream.get(current, ()):
+            if dep in selected_ids or dep in prep or not dep:
+                continue
+            prep.add(dep)
+            frontier.append(dep)
+    if not prep:
+        return [], False
+    if _has_cycle(prep | set(selected_ids), upstream):
+        return [], True
+    return sorted(prep, key=lambda x: (topo_idx.get(x, _TOPO_UNKNOWN_INDEX), x)), False
+
+
+def _evidence_distribution(scenario: dict) -> dict[str, int]:
+    dist: dict[str, int] = {}
+    for step in scenario.get("steps") or []:
+        kind = str((step or {}).get("evidence_kind") or "fact")
+        dist[kind] = dist.get(kind, 0) + 1
+    return dist
+
+
+def generate_functional_scenarios(stories: list[dict], registry: dict, odg: dict,
+                                  source_path: str = "",
+                                  strict_binding: bool = False) -> tuple[list[dict], dict]:
+    """按 user_stories 生成功能场景，返回 (场景列表, 绑定报告)。"""
+    scenarios: list[dict] = []
+    reports: list[dict] = []
+    clarifications: list[str] = []
     all_intfs = registry["interfaces"]
     for story in stories:
-        scenario = _match_story_to_scenario(story, all_intfs, odg, registry)
+        scenario, report = _match_story_to_scenario(story, all_intfs, odg, registry,
+                                                    source_path, strict_binding)
+        reports.append(report)
+        clarifications.extend(report.get("clarifications") or [])
         if scenario:
             scenarios.append(scenario)
-    return scenarios
+    summary = {
+        "stories": len(stories),
+        "generated": len(scenarios),
+        "skipped_no_match": sum(1 for r in reports if r.get("status") == "skipped_no_match"),
+        "skipped_odg_cycle": sum(1 for r in reports if r.get("status") == "skipped_odg_cycle"),
+        "story_steps": sum(int(r.get("story_steps") or 0) for r in reports),
+        "matched_steps": sum(int(r.get("matched_steps") or 0) for r in reports),
+        "prep_added": sum(int(r.get("prep_added") or 0) for r in reports),
+        "order_violations": sum(int(r.get("order_violations") or 0) for r in reports),
+        "layer3_rejected": sum(int(r.get("layer3_rejected") or 0) for r in reports),
+        "unmatched_entities": sorted({u for r in reports
+                                      for u in (r.get("unmatched_entities") or [])}),
+    }
+    return scenarios, {"summary": summary, "stories": reports,
+                       "clarifications": clarifications}
 
 
-def _match_story_to_scenario(story: dict, all_intfs: list[dict], odg: dict, registry: dict) -> dict | None:
+def _match_story_to_scenario(story: dict, all_intfs: list[dict], odg: dict,
+                             registry: dict, source_path: str = "",
+                             strict_binding: bool = False) -> tuple[dict | None, dict]:
     # P2：hash() 受 PYTHONHASHSEED 影响，跨进程不稳定；改用 sha1 保证 story_id 可复现
     sid = (story.get("id") or story.get("story_id")
            or "story_" + hashlib.sha1(
                json.dumps(story, ensure_ascii=False, sort_keys=True).encode("utf-8")
            ).hexdigest()[:10])
     title = story.get("title") or story.get("name") or story.get("description") or sid
-    steps_def = story.get("steps", [])
+    steps_def = [s for s in (story.get("steps") or []) if isinstance(s, dict)]
     priority = story.get("priority", "P1")
+    actor = str(story.get("actor") or "").strip()
 
-    selected_intfs = []
-    seen_ids = set()
-    for sd in steps_def:
-        entity = sd.get("entity") or sd.get("resource") or ""
-        action = sd.get("action") or ""
-        matches = _find_matching_intf(entity, action, all_intfs)
-        for m in matches:
-            if m["id"] not in seen_ids:
-                selected_intfs.append(m)
-                seen_ids.add(m["id"])
+    upstream, dep_adj = _dep_graph(odg)
+    topo_idx = _topo_index(odg)
 
-    if not selected_intfs:
+    selected: list[dict] = []
+    seen: set[str] = set()
+    unmatched: list[str] = []
+    step_details: list[dict] = []
+    clarifications: list[str] = []
+    layer3_rejected: list[str] = []
+
+    for idx, step_def in enumerate(steps_def):
+        entity = step_def.get("entity") or step_def.get("resource") or ""
+        action = step_def.get("action") or ""
+        matches, layer = _match_step_interfaces(step_def, all_intfs, seen, dep_adj)
+        if strict_binding and layer == 3 and matches:
+            # --strict-functional-binding：Layer 3 属 inference 级猜测，严格模式不采用
+            layer3_rejected.append(f"{entity or 'step'}→{matches[0].get('id', '')}")
+            clarifications.append(
+                f"- `{sid}`：Layer3 推断绑定 `{entity or 'step'}` → `{matches[0].get('id', '')}` "
+                f"被 --strict-functional-binding 拒绝 → 需人工确认接口")
+            matches, layer = [], 0
+        pick = matches[0] if matches else None
+        if pick:
+            if pick["id"] not in seen:
+                selected.append(pick)
+                seen.add(pick["id"])
+            step_details.append({"index": idx, "entity": entity, "action": action,
+                                 "api": pick["id"], "layer": layer,
+                                 "required": bool(step_def.get("required", True))})
+        else:
+            unmatched.append(str(entity) or f"step#{idx}")
+            step_details.append({"index": idx, "entity": entity, "action": action,
+                                 "api": "", "layer": 0,
+                                 "required": bool(step_def.get("required", True))})
+
+    for name in dict.fromkeys(unmatched):
+        clarifications.append(
+            f"- `{sid}`：entity `{name}` 三层匹配均未命中 → 需人工确认对应接口或补充实体别名")
+
+    base_report = {
+        "story_id": sid, "title": title, "priority": priority, "actor": actor,
+        "story_steps": len(steps_def), "matched_steps": len(selected),
+        "prep_added": 0, "unmatched_entities": list(dict.fromkeys(unmatched)),
+        "odg_cycle_detected": False, "order_violations": 0,
+        "layer3_rejected": len(layer3_rejected),
+        "evidence_distribution": {}, "steps": step_details,
+        "clarifications": clarifications,
+    }
+
+    if not selected:
         log.warning("  user_story '%s' 未匹配到任何接口 → 跳过", title)
-        return None
+        return None, {**base_report, "status": "skipped_no_match"}
 
-    return _build_scenario_yaml(
+    # ODG 依赖链补齐（用户无需在 story 中声明内部依赖）
+    prep_ids, cyclic = _expand_prep(seen, upstream, topo_idx)
+    if cyclic:
+        involved = sorted(prep_ids or seen)
+        clarifications.append(
+            f"- `{sid}`：ODG 依赖补齐后成环（涉及 {', '.join(involved[:10])}）→ 未生成场景")
+        log.warning("  user_story '%s'：ODG 依赖补齐后成环 → 跳过", title)
+        return None, {**base_report, "status": "skipped_odg_cycle", "odg_cycle_detected": True}
+
+    # 子拓扑校验：story 内部顺序是否违反 ODG 依赖（只记澄清，不重排）
+    position = {intf["id"]: n for n, intf in enumerate(selected)}
+    violations: list[str] = []
+    for to_id, deps in upstream.items():
+        if to_id not in position:
+            continue
+        for dep in deps:
+            if dep in position and position[dep] > position[to_id]:
+                violations.append(f"{dep} → {to_id}")
+    for item in violations[:20]:
+        clarifications.append(
+            f"- `{sid}`：story 顺序违反 ODG 依赖 `{item}`（已按 story 顺序生成，需人工确认顺序）")
+
+    intf_by_id = {i.get("id"): i for i in all_intfs}
+    prep_intfs = [intf_by_id[pid] for pid in prep_ids if pid in intf_by_id]
+    skip_auth = actor.lower() in _UNAUTHENTICATED
+
+    scenario = _build_scenario_yaml(
         scenario_id=f"story_{_sanitize_id(sid)}",
         description=f"功能场景: {title}",
         priority=priority,
         tags=["functional", priority, _sanitize_id(sid)],
-        interfaces=selected_intfs,
+        interfaces=prep_intfs + selected,
         registry=registry,
         odg=odg,
+        skip_auth=skip_auth,
     )
-
-
-def _find_matching_intf(entity: str, action: str, all_intfs: list[dict]) -> list[dict]:
-    if not entity and not action:
-        return []
-    entity_lower = entity.lower() if entity else ""
-    action_lower = action.lower() if action else ""
-    method_map = {
-        "create": "POST", "add": "POST", "register": "POST", "login": "POST",
-        "read": "GET", "get": "GET", "list": "GET", "query": "GET", "search": "GET",
-        "update": "PUT", "edit": "PUT", "modify": "PUT",
-        "delete": "DELETE", "remove": "DELETE",
+    scenario["title"] = title
+    scenario["strategy"] = "functional_binding"
+    scenario["source_story"] = f"{os.path.basename(source_path) or 'user_stories'}#{sid}"
+    scenario["bindings"] = {
+        "story_steps": len(steps_def),
+        "prep_added": len(prep_intfs),
+        "unmatched_entities": list(dict.fromkeys(unmatched)),
+        "odg_cycle_detected": False,
+        "order_violations": len(violations),
+        "layer3_rejected": len(layer3_rejected),
+        "actor": actor,
+        "auth_mode": "unauthenticated" if skip_auth else "auto",
     }
-    http_method = method_map.get(action_lower) if action_lower else None
+    if skip_auth:
+        clarifications.append(
+            f"- `{sid}`：actor=`{actor}` → 已跳过 auth 注入（按匿名请求执行）")
+    if prep_intfs:
+        log.info("  user_story '%s'：ODG 补齐 %d 个 prep 步骤", title, len(prep_intfs))
 
-    candidates = []
-    for i in all_intfs:
-        path_lower = i["full_path"].lower()
-        entity_match = (entity_lower and entity_lower in path_lower) or (not entity_lower)
-        method_match = (http_method and i["method"] == http_method) or (not http_method)
-        if entity_match and method_match:
-            candidates.append(i)
-    return candidates
+    return scenario, {
+        **base_report,
+        "status": "generated",
+        "scenario_id": scenario["scenario_id"],
+        "prep_added": len(prep_intfs),
+        "order_violations": len(violations),
+        "evidence_distribution": _evidence_distribution(scenario),
+    }
+
 
 
 # ── Step 5: Pairwise 单接口场景 ───────────────────────────────────────
 
-def generate_pairwise_scenarios(interfaces: list[dict], registry: dict, odg: dict) -> list[dict]:
+def generate_pairwise_scenarios(interfaces: list[dict], registry: dict, odg: dict,
+                                use_covertable: bool = False) -> list[dict]:
     """P0-4: 为每个接口生成 pairwise 组合场景（多参数时生成最小覆盖集）。"""
     scenarios = []
     auth_flow = registry.get("auth_flow", {})
     auth_required_login = auth_flow.get("login_endpoint", "")
 
     for intf in interfaces:
-        scenario = _build_single_interface_scenario(intf, auth_required_login, registry)
+        scenario = _build_single_interface_scenario(intf, auth_required_login, registry,
+                                                    use_covertable)
         if scenario:
             scenarios.append(scenario)
     return scenarios
@@ -1796,11 +2133,13 @@ def generate_pairwise_scenarios(interfaces: list[dict], registry: dict, odg: dic
 
 def _build_pairwise_steps(intf: dict, registry: dict, idx_offset: int = 0,
                           role_to_auth_ref: dict[str, str] | None = None,
-                          fixtures_out: list[dict] | None = None) -> list[dict]:
+                          fixtures_out: list[dict] | None = None,
+                          use_covertable: bool = False) -> list[dict]:
     """P0-4: 用 pairwise 组合生成多个步骤；无足够参数时返回单步骤。
 
     fixtures_out 与主链路同口径：外键收口到 B 档真实数据时由调用方统一声明到场景级
     fixtures；同时作为"该路径支持 fixture"的信号，决定未解析外键是否走 needs_input。
+    use_covertable: B3 增强（默认关）——已安装 covertable 时用其覆盖数组，否则自动回退。
     """
     steps = []
     params = None
@@ -1810,7 +2149,14 @@ def _build_pairwise_steps(intf: dict, registry: dict, idx_offset: int = 0,
         try:
             # B2/M3：把截断上限交给 meta 版本，截断时显式标 degraded 并记录未覆盖 pair，
             # 不再用 combos[:20] 静默切片后仍宣称 pairwise 全覆盖。
-            gen = _pairwise_meta(params, max_combinations=20)
+            # B3：--pairwise-use-covertable 时走 covertable（未安装则内部回退自研实现）。
+            if use_covertable:
+                gen = _pairwise_meta_constrained(params, None, 20, use_covertable=True)
+                if (gen.get("algorithm") or "").startswith("covertable"):
+                    log.info("  pairwise(covertable) %s: %d 组合",
+                             intf.get("id", ""), len(gen.get("combinations") or []))
+            else:
+                gen = _pairwise_meta(params, max_combinations=20)
             combos = gen.get("combinations") or []
             if gen.get("degraded"):
                 log.warning("  pairwise 覆盖降级 %s: %s", intf.get("id", ""),
@@ -1977,7 +2323,8 @@ def _mark_produced_path_params(interfaces: list[dict], steps: list[dict]) -> Non
         ]
 
 
-def _build_single_interface_scenario(intf: dict, login_ep: str, registry: dict) -> dict | None:
+def _build_single_interface_scenario(intf: dict, login_ep: str, registry: dict,
+                                     use_covertable: bool = False) -> dict | None:
     scenario_id = (
         f"pairwise_{_sanitize_id(intf['controller'])}_"
         f"{intf['method'].lower()}_{_api_key(intf)}"
@@ -2051,7 +2398,8 @@ def _build_single_interface_scenario(intf: dict, login_ep: str, registry: dict) 
     # D6：外键收口到 B 档真实数据时，fixture 在场景级统一声明（与主链路同口径）
     scenario_fixtures: list[dict] = []
     steps = _build_pairwise_steps(intf, registry, 0, role_to_auth_ref,
-                                  fixtures_out=scenario_fixtures)
+                                  fixtures_out=scenario_fixtures,
+                                  use_covertable=use_covertable)
     # P0-1: 单接口场景同样需要前置注册，否则 auto_login 用未注册账号登录失败
     prep_steps = _build_prep_steps(auth_flow, [intf], registry)
     if prep_steps:
@@ -2281,8 +2629,14 @@ def main() -> int:
     ap.add_argument("--diff-report", default=None, help="diff_report.json")
     ap.add_argument("--change-context", default=None, help="change_context.json")
     ap.add_argument("--strategy", default="auto", help="odg_topology|functional_binding|auto")
-    ap.add_argument("--strict-redlines", action="store_true",
-                    help="R12：质量红线命中一票否决项时返回 3（默认只产出 quality_redlines.json）")
+    ap.add_argument("--strict-functional-binding", action="store_true",
+                    help="functional 模式：拒绝 Layer3（ODG 邻居推断）绑定，改为澄清项（默认采用）")
+    ap.add_argument("--pairwise-use-covertable", action="store_true",
+                    help="B3：pairwise 优先用 covertable 覆盖数组（需 pip install -e '.[pairwise]'；未装则自动回退）")
+    ap.add_argument("--strict-redlines", dest="strict_redlines", action="store_true", default=True,
+                    help="R12：质量红线命中一票否决项时返回 3（默认开启）")
+    ap.add_argument("--no-strict-redlines", dest="strict_redlines", action="store_false",
+                    help="R12 降级口：红线否决只记报告、不阻断（默认严格）")
     ap.add_argument("--user-stories", default=None, help="user_stories YAML (functional 模式)")
     ap.add_argument("--focus", default=None, help="聚焦接口 (glob 或逗号分隔)")
     ap.add_argument("--output", required=True, help="输出目录")
@@ -2409,6 +2763,7 @@ def main() -> int:
 
     written = []
     generated_scenarios: list[dict] = []
+    functional_report: dict = {"summary": {}, "stories": [], "clarifications": []}
 
     if strategy in ("odg_topology", "auto"):
         log.info("策略 odg_topology: 生成主链路场景")
@@ -2432,7 +2787,9 @@ def main() -> int:
 
     if strategy == "functional_binding" or (strategy == "auto" and stories):
         log.info("策略 functional_binding: 生成功能场景")
-        scenarios = generate_functional_scenarios(stories, registry, odg)
+        scenarios, functional_report = generate_functional_scenarios(
+            stories, registry, odg, source_path=args.user_stories or "",
+            strict_binding=args.strict_functional_binding)
         for sc in scenarios:
             functional_dir.mkdir(parents=True, exist_ok=True)
             fp = functional_dir / f"{sc['scenario_id']}.yaml"
@@ -2440,9 +2797,23 @@ def main() -> int:
             written.append(fp)
             log.info("  ✓ %s", fp.name)
         generated_scenarios.extend(scenarios)
+        # _story_index.yaml：story → 场景 → evidence 分布索引（runner 侧按 _ 前缀跳过）
+        if functional_report["stories"]:
+            functional_dir.mkdir(parents=True, exist_ok=True)
+            _save_yaml(str(functional_dir / "_story_index.yaml"), {
+                "strategy": "functional_binding",
+                "source": os.path.basename(args.user_stories or ""),
+                "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                "summary": functional_report["summary"],
+                "stories": functional_report["stories"],
+            })
+            log.info("  ✓ _story_index.yaml（%d 条 story / 生成 %d）",
+                     functional_report["summary"].get("stories", 0),
+                     functional_report["summary"].get("generated", 0))
 
     log.info("Step 5: Pairwise 单接口场景")
-    pairwise = generate_pairwise_scenarios(target_interfaces, registry, odg)
+    pairwise = generate_pairwise_scenarios(target_interfaces, registry, odg,
+                                           use_covertable=args.pairwise_use_covertable)
     for sc in pairwise:
         pairwise_dir.mkdir(parents=True, exist_ok=True)
         fp = pairwise_dir / f"{sc['scenario_id']}.yaml"
@@ -2463,7 +2834,12 @@ def main() -> int:
                 seen_phantom.add(key)
                 phantom.append(key)
     clarification_lines = ["# Clarifications", ""]
+    if functional_report.get("clarifications"):
+        clarification_lines.append("## functional_binding（user_stories 绑定待澄清）")
+        clarification_lines.append("")
+        clarification_lines.extend(functional_report["clarifications"])
     if phantom:
+        clarification_lines.append("")
         clarification_lines.append("## 表名来源为 path_inference（未生成 DB 断言）")
         clarification_lines.append("")
         for table, api_id in phantom[:200]:
@@ -2493,29 +2869,6 @@ def main() -> int:
     except Exception as exc:  # 非阻断辅助产物：失败只告警
         log.warning("modeling_notes / coverage_gap_report 生成失败（不影响场景产物）: %s", exc)
 
-    # R12：质量红线可执行自检（审查 10.4「7 类自检没有执行代码」）。
-    # 默认产出报告 + modeling_notes 摘要；--strict-redlines 命中一票否决项才阻断。
-    _redlines_veto = 0
-    try:
-        from quality_redlines import run_quality_redlines, summary_lines
-        _rl = run_quality_redlines(generated_scenarios, registry, odg, out_dir,
-                                   breaking=breaking, strict=args.strict_redlines)
-        try:
-            with (out_dir / "modeling_notes.md").open("a", encoding="utf-8") as _f:
-                _f.write("\n".join(summary_lines(_rl)))
-        except OSError as exc:
-            log.warning("红线摘要写入 modeling_notes 失败（不影响自检结果）: %s", exc)
-        _redlines_veto = len(_rl["veto"])
-        log.info("R12 质量红线：error=%d warning=%d veto=%d（详见 quality_redlines.json）",
-                 _rl["counts"]["error"], _rl["counts"]["warning"], _redlines_veto)
-    except Exception as exc:
-        log.warning("质量红线自检失败（降级，不影响场景产物）: %s", exc)
-
-    if _redlines_veto and args.strict_redlines:
-        log.error("R12 strict-redlines：命中 %d 项一票否决，拒绝交付 runner（返回 3）",
-                  _redlines_veto)
-        return 3
-
     # flow 附加阶段：默认开启，只写独立目录；任何失败静默降级，不影响主流程与退出码。
     if args.flow:
         try:
@@ -2543,6 +2896,32 @@ def main() -> int:
             log.info("✓ flow 阶段: %s", flow_plan.get("summary"))
         except Exception as exc:  # 非阻断辅助能力：失败无感
             log.warning("flow 阶段失败（已降级，不影响既有流程）: %s", exc)
+
+    # R12：质量红线可执行自检（审查 10.4「7 类自检没有执行代码」）。
+    # 必须在 flow 阶段之后执行：scenario_roles.business_acceptance.ready 依据
+    # scenarios/flow/ 下已发布的链判定，先跑会把人工确认链误报为「无业务验收链」。
+    # 只检查自动生成的场景（generated_scenarios），人工链不纳入补充覆盖计数。
+    # 默认产出报告 + modeling_notes 摘要；--strict-redlines 命中一票否决项才阻断。
+    _redlines_veto = 0
+    try:
+        from quality_redlines import run_quality_redlines, summary_lines
+        _rl = run_quality_redlines(generated_scenarios, registry, odg, out_dir,
+                                   breaking=breaking, strict=args.strict_redlines)
+        try:
+            with (out_dir / "modeling_notes.md").open("a", encoding="utf-8") as _f:
+                _f.write("\n".join(summary_lines(_rl)))
+        except OSError as exc:
+            log.warning("红线摘要写入 modeling_notes 失败（不影响自检结果）: %s", exc)
+        _redlines_veto = len(_rl["veto"])
+        log.info("R12 质量红线：error=%d warning=%d veto=%d（详见 quality_redlines.json）",
+                 _rl["counts"]["error"], _rl["counts"]["warning"], _redlines_veto)
+    except Exception as exc:
+        log.warning("质量红线自检失败（降级，不影响场景产物）: %s", exc)
+
+    if _redlines_veto and args.strict_redlines:
+        log.error("R12 strict-redlines：命中 %d 项一票否决，拒绝交付 runner（返回 3）",
+                  _redlines_veto)
+        return 3
 
     log.info("✓ 共产出 %d 个 scenario YAML", len(written))
     return 0

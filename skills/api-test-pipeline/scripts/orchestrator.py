@@ -302,7 +302,9 @@ def step_modeler(registry_path: Path, odg_path: Path, cc_path: Path | None,
                  flow_target: str | None = None,
                  fk_needs_input: bool = False,
                  diff_report: str | None = None,
-                 strict_redlines: bool = False) -> bool:
+                 strict_redlines: bool = True,
+                 strict_functional_binding: bool = False,
+                 pairwise_use_covertable: bool = False) -> bool:
     log.info("=== Step 3: api-scenario-modeler ===")
     d = out_dir / "modeler"
     d.mkdir(parents=True, exist_ok=True)
@@ -338,13 +340,18 @@ def step_modeler(registry_path: Path, odg_path: Path, cc_path: Path | None,
     if not implicit_rules:
         cmd.append("--no-implicit-rules")
     # R12：质量红线严格模式（默认关闭，命中一票否决项才让 modeler 返回 3）
-    if strict_redlines:
-        cmd.append("--strict-redlines")
+    # R12：默认严格；降级口必须显式下发 --no-strict-redlines，否则 modeler 侧默认也是严格
+    cmd.append("--strict-redlines" if strict_redlines else "--no-strict-redlines")
+    if strict_functional_binding:
+        cmd.append("--strict-functional-binding")
+    if pairwise_use_covertable:
+        cmd.append("--pairwise-use-covertable")
     rc, _ = _run(cmd)
     return rc == 0
 
 
-def step_neg_modeler(registry_path: Path, odg_path: Path, cc_path: Path | None, out_dir: Path) -> bool:
+def step_neg_modeler(registry_path: Path, odg_path: Path, cc_path: Path | None, out_dir: Path,
+                     business_state_rules: str | None = None) -> bool:
     log.info("=== Step 4: api-negative-scenario-modeler ===")
     d = out_dir / "neg_modeler"
     d.mkdir(parents=True, exist_ok=True)
@@ -352,6 +359,9 @@ def step_neg_modeler(registry_path: Path, odg_path: Path, cc_path: Path | None, 
            "--registry", str(registry_path), "--odg", str(odg_path), "--output", str(d)]
     if cc_path and cc_path.is_file():
         cmd += ["--change-context", str(cc_path)]
+    # 业务状态机反例（可选声明式规则；不传则行为完全不变）
+    if business_state_rules:
+        cmd += ["--business-state-rules", business_state_rules]
     rc, _ = _run(cmd)
     return rc == 0
 
@@ -385,7 +395,8 @@ def _merge_scenarios_safe(scenario_dirs: list[Path], merged_dir: Path,
     for sd in scenario_dirs:
         for root, _, files in os.walk(sd):
             for f in files:
-                if not f.endswith((".yaml", ".yml")):
+                # 下划线前缀是索引/片段（functional/_story_index.yaml 等），不参与场景合并
+                if f.startswith("_") or not f.endswith((".yaml", ".yml")):
                     continue
                 discovered += 1
                 src = os.path.join(root, f)
@@ -447,8 +458,10 @@ def _has_yaml(root: Path) -> bool:
     """目录下是否存在场景 yaml（用于 --from-step 复用产物校验）。"""
     if not root.is_dir():
         return False
-    return any(p.is_file() for p in root.rglob("*.yaml")) or \
-        any(p.is_file() for p in root.rglob("*.yml"))
+    # `_` 前缀是索引/片段（functional/_story_index.yaml 等），不算可执行场景；
+    # 否则「全部 story 未匹配」时只剩索引文件，会绕过「空场景目录必须阻断」。
+    return any(p.is_file() and not p.name.startswith("_")
+               for pat in ("*.yaml", "*.yml") for p in root.rglob(pat))
 
 
 # A2：checkpoint 指纹（对齐 workflow.yaml checkpoint_policy.fingerprint_fields）。
@@ -457,7 +470,7 @@ CHECKPOINT_FILE = "checkpoint.json"
 _FINGERPRINT_FIELDS = [
     "backend_path", "frontend_path", "pipeline_mode", "git_diff_range",
     "change_context_path", "focus_files", "user_stories", "flow_chains",
-    "runner_mode", "framework",
+    "runner_mode", "framework", "strict_redlines",
 ]
 
 
@@ -474,6 +487,7 @@ def config_fingerprint(args) -> str:
         "flow_chains": args.flow_chains or "",
         "runner_mode": args.runner,
         "framework": args.codegen_framework or "",
+        "strict_redlines": bool(getattr(args, "strict_redlines", True)),
         # M2：纳入代码版本（HEAD/merge-base sha），同一分支的新提交也必须让指纹变化
         "code_version": _code_version(args.repo_path,
                                       args.git_diff or args.branch,
@@ -730,6 +744,7 @@ def step_engine_runner(scenario_dirs: list[Path], base_url: str, db_config: str 
                        min_interval_ms: int = 0,
                        jitter_ms: int = 0,
                        lock_output: bool = False,
+                       strict_observations: bool = False,
                        strict_preflight: bool = False,
                        data_provenance: bool = False,
                        allow_unanchored_db_asserts: bool = False,
@@ -810,6 +825,10 @@ def step_engine_runner(scenario_dirs: list[Path], base_url: str, db_config: str 
         base_cmd.append("--allow-unanchored-db-asserts")
     if allow_cleanup_failure:
         base_cmd.append("--allow-cleanup-failure")
+    # N3 收口：观察项场景在编排层默认阻断（--allow-observations 才放行），
+    # runner 侧默认也严格；降级必须显式下发 --allow-observations，否则两端口径再次分叉。
+    base_cmd.append("--strict-observations" if strict_observations
+                    else "--allow-observations")
 
     # N2 隔离执行闭环：主回归（main）跳过隔离簇，避免 flaky 反复红灯淹没信号。
     cmd = base_cmd + ["--output", str(d), "--suite", "main"]
@@ -879,7 +898,7 @@ def step_codegen_runner(scenario_dirs: list[Path], framework: str, codegen_outpu
             log.info("  --codegen-layout flat：每场景独立工程（接口层不生成）")
         for root, _, files in os.walk(merged):
             for f in files:
-                if not f.endswith((".yaml", ".yml")):
+                if f.startswith("_") or not f.endswith((".yaml", ".yml")):
                     continue
                 fp = os.path.join(root, f)
                 with open(fp, encoding="utf-8") as fh:
@@ -1640,8 +1659,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
                          "（默认 fail closed，验收口径 2 要求锚定本次链路）")
     ap.add_argument("--allow-cleanup-failure", action="store_true",
                     help="R1 逃生口：cleanup/teardown 清洗失败只记 advisory，不影响结论（默认阻断）")
-    ap.add_argument("--strict-redlines", action="store_true",
-                    help="R12：模型质量红线命中一票否决项时阻断（默认只产出 quality_redlines.json）")
+    ap.add_argument("--strict-redlines", dest="strict_redlines", action="store_true", default=True,
+                    help="R12：模型质量红线命中一票否决项时阻断（默认开启）")
+    ap.add_argument("--no-strict-redlines", dest="strict_redlines", action="store_false",
+                    help="R12 降级口：红线否决只记报告、不阻断（默认严格）")
+    ap.add_argument("--business-state-rules", default=None,
+                    help="业务状态机反例规则 YAML（声明式，如「已支付订单不可取消」；不传则不加此类用例）。"
+                         "内置 16 条规则见 api-negative-scenario-modeler/patterns/business_state_rules.yaml")
+    ap.add_argument("--strict-functional-binding", action="store_true",
+                    help="functional 模式：拒绝 Layer3（ODG 邻居推断）绑定，改为澄清项")
+    ap.add_argument("--pairwise-use-covertable", action="store_true",
+                    help="B3：pairwise 优先用 covertable 覆盖数组（需安装 covertable；未装自动回退）")
     ap.add_argument("--allow-empty", action="store_true",
                     help="P0-2：允许零场景通过（默认仅 change_driven 且无变更接口时允许）")
     ap.add_argument("--flow-chains", default=None, help="P1-1：人工业务链 flow_chains.yaml 路径")
@@ -1939,10 +1967,13 @@ def _stage_modeling(args: argparse.Namespace, out_dir: Path, state: _RunState,
             fk_needs_input=args.fk_needs_input,
             diff_report=str(ana_dir / "diff_report.json")
             if (ana_dir / "diff_report.json").is_file() else None,
-            strict_redlines=args.strict_redlines)
+            strict_redlines=args.strict_redlines,
+            strict_functional_binding=args.strict_functional_binding,
+            pairwise_use_covertable=args.pairwise_use_covertable)
 
     def _run_neg_modeler() -> bool:
-        return step_neg_modeler(enriched_path, odg_path, cc_path, out_dir)
+        return step_neg_modeler(enriched_path, odg_path, cc_path, out_dir,
+                                business_state_rules=args.business_state_rules)
 
     if skip_modeler and skip_neg_modeler:
         log.info("--- Step 3/4: modeler + negative modeler (skip, from-step) ---")
@@ -2036,6 +2067,7 @@ def _stage_execute(args: argparse.Namespace, out_dir: Path, state: _RunState) ->
             allow_empty=_allow_empty,
             allow_schema_fail=args.allow_schema_fail,
             allow_weak_assertions=args.allow_weak_assertions,
+            strict_observations=not args.allow_observations,
             bug_regression=args.bug_regression,
             confirmed_bugs=args.confirmed_bugs,
             inspection_manifest=args.inspection_manifest,

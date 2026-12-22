@@ -1,0 +1,81 @@
+version: 1
+# 人工确认的业务验收主路径（business acceptance）
+#
+# 定位：本文件里的链是「业务验收」的唯一主路径；ODG/CRUD/pairwise 自动生成的场景
+#       只是补充覆盖，不得冒充业务验收（见 quality_redlines.json 的 scenario_roles）。
+#
+# 约定：
+#   - confirmed: true 才会发布到 modeler 输出的 scenarios/flow/；歧义接口即使 confirmed
+#     也会被阻断发布（needs_review），不会静默降级。
+#   - steps 只写 Method + Path，顺序即业务事实顺序；参数绑定由 flow_bindings 从上游
+#     response extract 推断，未解析项进 review_queue，不擅自造值。
+#   - 状态机反例见 skills/api-negative-scenario-modeler/patterns/business_state_rules.yaml：
+#     正常链负责「正向能走通」，那 16 条规则负责「逆向状态迁移被拒绝」，两者互补。
+#
+# 启用：orchestrator.py --flow-chains project/flow_chains.yaml
+#       （或 modeler.py --flow-chains ...）
+
+chains:
+  - id: order_pay_detail
+    name: 下单-支付-订单详情
+    confirmed: true
+    steps:
+      - api: "POST /api/orders"
+      - api: "POST /api/orders/{id}/pay"
+      - api: "GET /api/orders/{id}"
+
+  - id: order_refund_review
+    name: 下单-支付-申请退款-退款详情-审核-复查
+    confirmed: true
+    steps:
+      - api: "POST /api/orders"
+      - api: "POST /api/orders/{id}/pay"
+      - api: "POST /api/refunds"
+      - api: "GET /api/refunds/{id}"
+      - api: "POST /api/admin/refunds/{id}/review"
+      - api: "GET /api/refunds/{id}"
+
+  - id: order_cancel_lifecycle
+    name: 下单-取消-订单详情
+    confirmed: true
+    steps:
+      - api: "POST /api/orders"
+      - api: "POST /api/orders/{id}/cancel"
+      - api: "GET /api/orders/{id}"
+
+  - id: coupon_claim_and_order
+    name: 优惠券列表-领取-我的优惠券-使用优惠券下单
+    confirmed: true
+    steps:
+      - api: "GET /api/coupons"
+      - api: "POST /api/coupons/{id}/claim"
+      - api: "GET /api/coupons/mine"
+      - api: "POST /api/orders"
+
+  - id: address_crud_lifecycle
+    name: 地址列表-新增-修改-详情-删除
+    confirmed: true
+    steps:
+      - api: "GET /api/addresses"
+      - api: "POST /api/addresses"
+      - api: "PUT /api/addresses/{id}"
+      - api: "GET /api/addresses"
+      - api: "DELETE /api/addresses/{id}"
+
+  - id: auth_register_login_logout
+    name: 注册-登录-我的信息-刷新令牌-登出
+    confirmed: true
+    steps:
+      - api: "POST /api/auth/register"
+      - api: "POST /api/auth/login"
+      - api: "GET /api/users/me"
+      - api: "POST /api/auth/refresh"
+      - api: "POST /api/auth/logout"
+
+  - id: admin_product_lifecycle
+    name: 管理端商品新增-修改-公开详情
+    confirmed: true
+    steps:
+      - api: "POST /api/admin/products"
+      - api: "PUT /api/admin/products/{id}"
+      - api: "GET /api/public/products/{id}"

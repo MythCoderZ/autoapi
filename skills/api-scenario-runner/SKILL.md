@@ -94,6 +94,8 @@ version: "5.0"
 - `db_asserts` 默认必须锚定本次链路：有效 `anchor`（上游 producer 主键/时间窗），或自定义 `query` 带 `query_params` / `${ctx:...}` 链路引用。未锚定属弱证据，按 fail closed 记 `unavailable`（不计入通过，step 降级 `not_verified`），并在 `preflight_lint.json` 报 `db_assert_missing_anchor` error。逃生口 `--allow-unanchored-db-asserts`（编排层同名参数）恢复旧弱证据口径。
 - cleanup 步骤失败或 `db_cleanup_after` 执行失败（安全红线拒绝/执行异常）默认把「通过类」结论改判 `cleanup_failed`，`summary.cleanup_blocking=True`、`cleanup_failed_scenarios` 计入聚合报告，退出码非 0；已有业务缺陷结论不被掩盖。逃生口 `--allow-cleanup-failure` 降级为 advisory。仅 `skipped`（未配库/空 SQL）记 `summary.cleanup_skipped`，不误杀未配库项目。
 
+**观察项门禁（N3，验收口径 1）**：场景结论 `passed_with_skips` / `observed_scenarios>0` 时，独立 runner 默认也返回 1 并写 `execution_audit.json.observation_blocked`，与编排层 `gate_decision` 同口径；`--allow-observations` 是两处共用的显式降级口（默认严格）。
+
 ## codegen 路径的步骤级报告
 
 `codegen_runner.py` 现在会为每个场景额外生成 `<output>/reports/<scenario_id>_plan.json`

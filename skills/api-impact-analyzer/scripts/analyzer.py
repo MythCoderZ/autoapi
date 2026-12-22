@@ -132,6 +132,8 @@ CONF_RESOURCE_SAME_TABLE = 0.75  # 同表写→读共享边
 
 # 破环时单轮最多删除的 param_match 边数：批量删但限幅，避免一次切掉过多依赖
 _MAX_PARAM_EDGE_REMOVAL_PER_ROUND = 100
+# L5：方法在原文件中的跨度终点哨兵（最后一个方法没有下一个起点时使用）
+_MAX_METHOD_SPAN_END = 10 ** 9
 
 # 调用图落盘的截断上限（防止超大仓库把 change_context 撑爆）
 MAX_CALL_GRAPH_NODES = 2000
@@ -1447,7 +1449,7 @@ def _method_spans(starts: dict[str, int]) -> list[tuple[int, int, str]]:
     ordered = sorted(starts.items(), key=lambda kv: kv[1])
     spans: list[tuple[int, int, str]] = []
     for idx, (api_id, start) in enumerate(ordered):
-        end = ordered[idx + 1][1] - 1 if idx + 1 < len(ordered) else 10 ** 9
+        end = ordered[idx + 1][1] - 1 if idx + 1 < len(ordered) else _MAX_METHOD_SPAN_END
         spans.append((start, max(start, end), api_id))
     return spans
 

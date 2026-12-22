@@ -9,6 +9,10 @@ dependencies = [
     "PyYAML>=6.0",   # 读写场景 yaml
 ]
 
+# B3：covertable 为可选增强（约束版 pairwise）；未安装时自动回退自研增量贪心实现。
+[project.optional-dependencies]
+pairwise = ["covertable>=3.2"]
+
 [build-system]
 requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"

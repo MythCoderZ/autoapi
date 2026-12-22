@@ -39,6 +39,8 @@ outputs:
     description: 单接口多参数 Pairwise 成对组合覆盖场景
   - path: scenarios/functional/*.yaml
     description: 功能场景 yaml（按 user_stories 组合，functional_binding 策略专属产出）
+  - path: scenarios/functional/_story_index.yaml
+    description: story → 场景 → 命中层级/证据分布索引（`_` 前缀，runner 与合并层均跳过，不作为可执行场景）
   - path: modeling_notes.md
     description: 建模说明（Mermaid 拓扑图 + 变量流转 DAG + evidence 分布）
   - path: coverage_gap_report.md
@@ -95,9 +97,14 @@ version: "6.0"
 
 | Step | odg_topology 策略 | functional_binding 策略 |
 |------|-------------------|------------------------|
-| **1. 接口筛选** | 全量（或 focus_apis 过滤） | user_stories 匹配的 API 子集 |
-| **2. 拓扑排序** | 按完整 `odg.topological_order` | 按 user_story 指定的业务顺序 + ODG 子拓扑校验（如有环则进入 clarifications） |
-| **3. param_flows + auth** | ODG 全量依赖链自动推断 | 从 user_story 的期望推断需要哪些 prep 步骤 + ODG 校验是否有缺失依赖 |
+| **1. 接口筛选** | 全量（或 focus_apis 过滤） | user_stories 三层匹配：Layer1 method+path → Layer2 annotation+DB 操作 → Layer3 ODG 邻居回退 |
+| **2. 拓扑排序** | 按完整 `odg.topological_order` | 按 user_story 指定的业务顺序；ODG 只做子拓扑校验（顺序违反/补齐成环 → `clarifications.md`，不重排） |
+| **3. param_flows + auth** | ODG 全量依赖链自动推断 | ODG 依赖闭包补齐为 prep steps（按拓扑序前置）；`actor=unauthenticated` 跳过 auth 注入 |
+
+产出额外带 `strategy` / `source_story` / `bindings{story_steps, prep_added, unmatched_entities, odg_cycle_detected, order_violations, layer3_rejected, actor, auth_mode}`，并在 `scenarios/functional/_story_index.yaml` 汇总每条 story 的命中层级、证据分布与澄清状态。
+
+- `--strict-functional-binding`：拒绝 Layer3（ODG 邻居推断，inference 级）绑定，改为澄清项，只保留 method+path / annotation+DB 操作两级确定性匹配。
+- Pairwise：`covertable` 为可选增强（`pip install -e '.[pairwise]'`，启用参数 `--pairwise-use-covertable`）；未安装或调用形态不匹配时自动回退自研增量贪心实现，`algorithm` 字段标明实际使用的算法。
 
 ### Step 4：反例场景（R6）
 
@@ -127,12 +134,15 @@ DB 写操作后自动追加 db_asserts（INSERT→exists, UPDATE→eq, DELETE→
 - `modeling_notes.md`（Mermaid 拓扑图 + evidence 分布 + 质量红线自检摘要）
 - `coverage_gap_report.md`（未覆盖接口/表/边）
 - `clarifications.md`（所有 inference/missing/conflicting/assumptions 集中列出）
-- `quality_redlines.json`（7 类质量红线可执行自检；`--strict-redlines` 命中一票否决项时返回 3）
+- `quality_redlines.json`（7 类质量红线可执行自检；默认严格，命中一票否决项返回 3；`--no-strict-redlines` 降级只出报告）
 - `flow_data_constraints.json`（造数语义违规：枚举/状态前置被拒，唯一列弱证据需 data_precheck）
 
 **场景定位（第 10.5 节）**：人工确认 `flow_chains.yaml`（`scenarios/flow`）= 业务验收主路径；
 自动 ODG/CRUD/pairwise 场景 = 补充覆盖，不得冒充业务验收。定位写进 `modeling_notes.md`
-与 `quality_redlines.json.scenario_roles`。
+与 `quality_redlines.json.scenario_roles`。正式链在 `project/flow_chains.yaml`（7 条 confirmed：
+下单支付/退款审核、取消、优惠券领取下单、地址 CRUD、注册登录登出、商品生命周期），
+经 `--flow-chains project/flow_chains.yaml` 发布；仓库已不依赖临时目录里的链。
+R12 自检放在 flow 阶段之后，`business_acceptance.ready` 才能识别已发布链。
 
 ## 推导规则清单
 
@@ -154,7 +164,7 @@ DB 写操作后自动追加 db_asserts（INSERT→exists, UPDATE→eq, DELETE→
 | R14 | Evidence Contract 继承 | ✅ 本 Skill |
 | R15 | 隐式约束修正删除后 DB 断言（逻辑删除表应为「行仍在、标记置位」，默认开启，`--no-implicit-rules` 关闭） | ✅ 本 Skill |
 | R16 | 造数语义校验：枚举合法性/状态前置违规值不绑定 fixed，唯一列采样值标 `requires_precheck`；配置 `flow_db.yaml: state_constraints` | ✅ 本 Skill |
-| R17 | 质量红线可执行自检（`quality-red-lines.md` 7 类清单 + 一票否决项）；`--strict-redlines` 阻断 | ✅ 本 Skill |
+| R17 | 质量红线可执行自检（`quality-red-lines.md` 7 类清单 + 一票否决项）；默认严格阻断，`--no-strict-redlines` 降级；P0 无 DB 写证据场景降 P1 | ✅ 本 Skill |
 
 ## 模块索引
 

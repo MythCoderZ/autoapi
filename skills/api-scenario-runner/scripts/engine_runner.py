@@ -1131,8 +1131,10 @@ def collect_scenarios(path: str) -> list[str]:
     result: list[str] = []
     for root, _, files in os.walk(path):
         for fn in files:
-            if fn.endswith((".yaml", ".yml")):
-                result.append(os.path.join(root, fn))
+            # 下划线前缀是索引/片段（如 functional/_story_index.yaml），不是可执行场景
+            if fn.startswith("_") or not fn.endswith((".yaml", ".yml")):
+                continue
+            result.append(os.path.join(root, fn))
     return sorted(result)
 
 
@@ -1221,6 +1223,14 @@ def main() -> int:
     # N20：先桩后真 —— 实连前做用例结构自检，未通过则跳过实连（接入规范见 README）
     parser.add_argument("--hermetic-check", action="store_true",
                         help="N20 先桩后真：实连前做用例结构自检，未通过则跳过该场景")
+    # N3 收口：观察项（passed_with_skips）在独立 runner 也默认阻断，避免绕过编排层
+    # 门禁时 CI 假绿（验收口径 1/4）。--allow-observations 为显式降级口。
+    parser.add_argument("--strict-observations", dest="strict_observations",
+                        action="store_true", default=True,
+                        help="存在观察项场景（passed_with_skips）时返回 1（默认开启）")
+    parser.add_argument("--allow-observations", dest="strict_observations",
+                        action="store_false",
+                        help="N3 降级口：观察项场景只记 advisory，不影响退出码（默认严格）")
     parser.add_argument("--hermetic-stubs",
                         help="N20 桩响应 JSON（{step_name: {code, body}}），提供时额外比对断言值")
     # N22：LLM 两层成本账（明细由上游 LLM 调用方落盘，聚合由脚本计算）
@@ -1532,10 +1542,14 @@ def main() -> int:
         # P0-2.1 修复: defect_found 和 not_verified 均视为非通过状态，需要设置失败退出码。
         # defect_found = 负向场景发现被测服务真实缺陷（real_bug）；
         # not_verified = 真实执行但零有效断言，无法证明接口正确。
-        # passed_with_skips 是降级观察结论，默认不阻断但也不算完全通过。
+        # passed_with_skips 是降级观察结论，默认不阻断；--strict-observations 下同样阻断。
         _status = report.get("final_status")
         if _status not in ("passed", "passed_with_skips"):
             final_exit_code = 1
+        elif _status == "passed_with_skips" and args.strict_observations:
+            final_exit_code = 1
+            audit.setdefault("observation_blocked", []).append(
+                report.get("scenario_id", "unknown"))
 
     audit["audit_finished_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
     audit["scenarios_executed"] = len(all_reports)
@@ -1546,6 +1560,7 @@ def main() -> int:
         "priority": args.select_priority, "scenario_type": args.select_scenario_type,
         "tags": [t.strip() for t in args.select_tags.split(",") if t.strip()] if args.select_tags else None,
     }
+    audit["strict_observations"] = bool(args.strict_observations)
     # N2 隔离执行闭环：记录本次执行范围与被跳过的隔离场景，便于复核
     audit["run_scope"] = {
         "suite": args.suite,

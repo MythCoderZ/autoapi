@@ -196,6 +196,7 @@ def _meta_from_combinations(
     combos: list[Any],
     max_combinations: int | None = None,
     algorithm: str = "covertable",
+    constrained: bool = False,
 ) -> dict[str, Any]:
     """把外部算法（covertable）产出的组合换算成统一的覆盖度元信息。"""
     param_names = list(parameters.keys())
@@ -215,14 +216,23 @@ def _meta_from_combinations(
         for i, j in itertools.combinations(range(len(param_names)), 2):
             covered.add(_pair_key(i, vals[i], j, vals[j]))
     uncovered = pairs_needed - covered
+    # 约束版：被约束显式禁止的参数对天然无法覆盖，不应据此判 degraded
+    degraded = bool(uncovered) and not constrained
+    if constrained and uncovered:
+        note = (f"约束版：{len(uncovered)}/{len(pairs_needed)} 个参数对未覆盖"
+                f"（其中含约束禁止的组合，不计 degraded）")
+    elif uncovered:
+        note = f"{len(uncovered)}/{len(pairs_needed)} 个参数对未覆盖（结果标记 degraded）"
+    else:
+        note = ""
     return {
         "combinations": selected,
-        "degraded": bool(uncovered),
+        "degraded": degraded,
         "total_pairs": len(pairs_needed),
         "covered_pairs": len(pairs_needed) - len(uncovered),
         "uncovered_pairs": _uncovered_detail(uncovered, param_names),
-        "note": (f"{len(uncovered)}/{len(pairs_needed)} 个参数对未覆盖（结果标记 degraded）"
-                 if uncovered else ""),
+        "coverage_scope": "constrained" if constrained else "unconstrained",
+        "note": note,
         "algorithm": algorithm,
     }
 
@@ -267,7 +277,10 @@ def generate_pairwise_constrained_meta(
         except Exception:  # 可选依赖异常一律降级，不影响主流程
             combos = None
         if combos:
-            return _meta_from_combinations(parameters, combos, max_combinations)
+            return _meta_from_combinations(
+                parameters, combos, max_combinations,
+                algorithm="covertable_constrained" if constraints else "covertable",
+                constrained=bool(constraints))
     return generate_pairwise_meta(parameters, constraints, max_combinations)
 
 
@@ -290,35 +303,67 @@ def _generate_with_covertable(
     parameters: dict[str, list[Any]],
     constraints: list[str] | None,
 ) -> list[Any] | None:
-    """调用 covertable 生成约束满足的 pairwise 覆盖集；不可用/无解返回 None。"""
+    """调用 covertable 生成约束满足的 pairwise 覆盖集；不可用/无解返回 None。
+
+    B3：covertable 3.x 的 constraints 是「条件字典」而非可调用谓词，且 fn 类型
+    （{"operator": "fn", "requires": [...], "evaluate": callable}）是官方支持的
+    谓词入口。这里同时提供两种形态，按 attempts 顺序探测，兼容各版本。
+    """
     entry = _covertable_entrypoint()
     if entry is None:
         return None
 
-    constraint_fns: list = []
-    if constraints:
-        for text in constraints:
-            fn = _compile_covertable_constraint(text)
-            if fn is not None:
-                constraint_fns.append(fn)
-
     param_names = list(parameters.keys())
     all_values = [list(parameters[p]) for p in param_names]
-    attempts = [
-        lambda: entry(parameters, constraints=constraint_fns or None),
-        lambda: entry(all_values, constraints=constraint_fns or None),
-        lambda: entry(parameters, constraint_fns),
-        lambda: entry(all_values, constraint_fns),
-    ]
+
+    # 先尝试带约束的形态，最后才是无约束（否则会先命中无约束调用，约束被静默丢弃）
+    constraint_args: list[Any] = []
+    if constraints:
+        conds = [c for c in (_compile_covertable_condition(t, param_names)
+                             for t in constraints) if c]
+        preds = [p for p in (_compile_covertable_constraint(t) for t in constraints) if p]
+        if conds:
+            constraint_args.append(conds)
+        if preds:
+            constraint_args.append(preds)
+    constraint_args.append(None)
+
+    attempts = []
+    for cons in constraint_args:
+        attempts.extend([
+            lambda c=cons: entry(parameters, constraints=c),
+            lambda c=cons: entry(all_values, constraints=c),
+            lambda c=cons: entry(parameters, c),
+            lambda c=cons: entry(all_values, c),
+        ])
     for call in attempts:
         try:
             combos = call()
-        except TypeError:
+        except Exception as exc:  # 版本/参数形态不匹配 → 尝试下一种
+            log.debug("covertable 调用形态不匹配，降级尝试: %s", exc)
             continue
         if not combos:
             return None
         return [_to_dict_combo(c, param_names) for c in combos]
     return None
+
+
+def _compile_covertable_condition(text: str, param_names: list[str]) -> dict | None:
+    """把 PICT 风格 IF/THEN 约束转成 covertable 3.x 的 fn 条件字典。
+
+    官方条件格式：{"operator": "fn", "requires": [字段...], "evaluate": callable(row)}。
+    仅处理 IF/THEN（其余表达式交给自研实现，避免语义不一致）。
+    """
+    expr = str(text or "").strip().rstrip(";").strip()
+    if not expr.upper().startswith("IF"):
+        return None
+    requires = [name for name in param_names
+                if _re.search(r"\[\s*" + _re.escape(name) + r"\s*\]", expr)]
+    return {
+        "operator": "fn",
+        "requires": requires,
+        "evaluate": lambda row: bool(_eval_dict_if_then(expr, row)),
+    }
 
 
 def _to_dict_combo(combo: Any, param_names: list[str]) -> dict:

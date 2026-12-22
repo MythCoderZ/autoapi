@@ -109,9 +109,22 @@ detect ──► impact ──┬──► model ──────┬──► 
 | `not_verified`（零有效断言/弱证据） | 只记 advisory | — |
 | DB 断言未锚定本次链路（无 anchor/时间窗） | `unavailable` 弱证据 fail closed，不计入通过 | `--allow-unanchored-db-asserts` 降级 |
 | cleanup / teardown 清洗失败 | 场景 `cleanup_failed`，计入 `failed_scenarios` 并阻断 | `--allow-cleanup-failure` 降级为 advisory |
-| 模型质量红线一票否决项 | 只产出 `quality_redlines.json`，不阻断 | `--strict-redlines` 启用阻断（rc 3） |
+| 模型质量红线一票否决项 | 默认阻断（modeler rc 3，11 项 P0 无 DB 断言已清零，无 DB 写证据场景降 P1） | `--no-strict-redlines` 降级为只产出报告 |
 
 - DB 断言失败（HTTP 断言通过、落库数据与契约不一致）计入 `real_bug`，不再被降级为 `passed_with_skips`。
+- 独立 runner 与编排层口径已统一：观察项场景（`passed_with_skips` / `observed_scenarios>0`）默认都阻断，runner 返回 1、门禁记 blocker。`--allow-observations` 是两处共用的显式降级口（编排层下发 runner 同名参数）。
+
+### 可选增强参数（不传则行为完全不变）
+
+| 参数 | 作用 |
+|---|---|
+| `--business-state-rules <yaml>` | 声明式业务状态机反例（如「已支付订单不可取消」），转成负向 step；文件不可读 → rc=3。内置 16 条规则见 `api-negative-scenario-modeler/patterns/business_state_rules.yaml`，不传则行为完全不变 |
+| `--strict-functional-binding` | functional 模式拒绝 Layer3（ODG 邻居推断）绑定，改为澄清项 |
+| `--pairwise-use-covertable` | pairwise 优先用 covertable 覆盖数组（需安装；未装自动回退自研实现） |
+| `--allow-observations` | 观察项场景不阻断门禁与 runner 退出码（默认两处都阻断） |
+| `--no-strict-artifacts` | 产出物门禁降级为告警（默认阻断） |
+| `--no-strict-redlines` | 模型质量红线一票否决只记报告、不阻断（默认阻断） |
+| `--flow-chains <yaml>` | 人工确认业务验收链；正式链见 `project/flow_chains.yaml`（7 条，confirmed，`scenarios/flow` 发布） |
 - 清洗失败不会被「仅质量告警」降级：聚合报告的 `cleanup_failed_scenarios` 会让编排层保持阻断。
 
 

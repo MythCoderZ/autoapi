@@ -328,6 +328,34 @@ class TestQualityRedlines:
         assert ok is True
         assert "--strict-redlines" in captured["cmd"]
 
+    def test_strict_redlines_default_on_with_downgrade_flag(self, tmp_path, monkeypatch):
+        """第 17 章：11 项否决清零后 strict-redlines 默认开启，降级口必须显式下发。"""
+        import orchestrator
+        captured = {}
+
+        def fake_run(cmd, *a, **k):
+            captured["cmd"] = cmd
+            return 0, ""
+
+        monkeypatch.setattr(orchestrator, "_run", fake_run)
+        base = ["--pipeline", "full", "--repo-path", str(tmp_path)]
+        args = orchestrator.build_arg_parser().parse_args(base)
+        assert args.strict_redlines is True
+        assert orchestrator.build_arg_parser().parse_args(
+            base + ["--no-strict-redlines"]).strict_redlines is False
+
+        # step_modeler 函数默认值也必须严格，且不传参时不能漏掉 flag
+        assert orchestrator.step_modeler(
+            tmp_path / "registry.json", tmp_path / "odg.json", None,
+            None, "auto", tmp_path) is True
+        assert "--strict-redlines" in captured["cmd"]
+
+        assert orchestrator.step_modeler(
+            tmp_path / "registry.json", tmp_path / "odg.json", None,
+            None, "auto", tmp_path, strict_redlines=False) is True
+        assert "--no-strict-redlines" in captured["cmd"]
+        assert "--strict-redlines" not in captured["cmd"]
+
     def test_modeling_notes_declares_positioning(self, tmp_path):
         import modeler
         path = modeler.write_modeling_notes(tmp_path, {}, {}, [], "odg_topology", {})

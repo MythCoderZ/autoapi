@@ -1,0 +1,174 @@
+# 业务状态机反例规则（N11 / BIZ_STATE）
+#
+# 用途：N1~N10 只覆盖参数校验/鉴权/内容类型/幂等语义，抓不到「已支付订单不可取消」
+#       这类状态迁移缺陷。本文件把这些业务不变量声明成负向用例，由 neg_modeler
+#       转成 `tags` 含 BIZ_STATE、`evidence_kind=plan` 的负向 step。
+#
+# 启用：
+#   python skills/api-negative-scenario-modeler/scripts/neg_modeler.py \
+#       --business-state-rules skills/api-negative-scenario-modeler/patterns/business_state_rules.yaml ...
+#   编排层：orchestrator.py --business-state-rules <上述路径>
+#   不传参数时行为完全不变（默认不注入此类用例）。
+#
+# 依据（本仓库 project/ 源码，非臆造）：
+#   - ResultCode.java            业务码枚举（业务异常统一 HTTP 200 + code）
+#   - OrderService.pay/cancel    order.status 必须为 CREATED，否则 40009
+#   - RefundService.apply/review 订单须 PAID(40009)、无在途退款(40010)、退款须 PENDING(40011)
+#   - CouponService.claim/checkUsable  已领/过期/禁用/库存不足/已使用 → 40007
+#   - ProductService.getOnSale/deductStock  下架 40005、库存不足 40006
+#   - 状态枚举：OrderStatus/RefundStatus/CouponStatus/ProductStatus/UserCouponStatus
+#
+# 关键约束：
+#   1. `expected_status` 对 body_code 项目恒为 200；真正的拒绝判据是
+#      `expected_biz_code`（断言 $.code == 指定业务码），避免「返回 40001 参数错误」
+#      被当成「正确拒绝了状态迁移」的假绿。
+#   2. `precondition` 只写进 step description/evidence，**runner 不会自动构造前置状态**。
+#      必须由 flow 编排或种子数据准备；`body` 中的 id 类值需替换为满足前置状态的真实数据。
+#      这些 step 是 plan 级待确认证据（evidence_state=not_run），不是开箱即跑绿的断言。
+#   3. `api` 支持 Method+Path 精确匹配、接口 id、`*?[` 通配、子串匹配；
+#      未命中任何接口会写入 business_state_rules.json 的 unmatched 区并告警。
+
+rules:
+  # ── 订单状态机（OrderStatus: CREATED → PAID / CANCELLED → REFUNDED）──────────
+  - id: BS001
+    api: "POST /api/orders/{id}/pay"
+    description: "已支付订单不可重复支付"
+    precondition: "order.status=PAID"
+    api_exact: true                  # 精确匹配 Method+Path，禁用子串兜底（避免误命中同前缀接口）
+    expected_status: 200
+    expected_biz_code: 40009          # ORDER_STATUS_INVALID
+    risk_level: P0
+  - id: BS002
+    api: "POST /api/orders/{id}/pay"
+    description: "已取消订单不可支付"
+    precondition: "order.status=CANCELLED"
+    api_exact: true                  # 精确匹配 Method+Path，禁用子串兜底（避免误命中同前缀接口）
+    expected_status: 200
+    expected_biz_code: 40009
+    risk_level: P0
+  - id: BS003
+    api: "POST /api/orders/{id}/pay"
+    description: "已退款订单不可支付"
+    precondition: "order.status=REFUNDED"
+    api_exact: true                  # 精确匹配 Method+Path，禁用子串兜底（避免误命中同前缀接口）
+    expected_status: 200
+    expected_biz_code: 40009
+    risk_level: P1
+  - id: BS004
+    api: "POST /api/orders/{id}/cancel"
+    description: "已支付订单不可取消"
+    precondition: "order.status=PAID"
+    api_exact: true                  # 精确匹配 Method+Path，禁用子串兜底（避免误命中同前缀接口）
+    expected_status: 200
+    expected_biz_code: 40009
+    risk_level: P0
+  - id: BS005
+    api: "POST /api/orders/{id}/cancel"
+    description: "已取消订单不可重复取消"
+    precondition: "order.status=CANCELLED"
+    api_exact: true                  # 精确匹配 Method+Path，禁用子串兜底（避免误命中同前缀接口）
+    expected_status: 200
+    expected_biz_code: 40009
+    risk_level: P1
+
+  # ── 退款状态机（RefundStatus: PENDING → APPROVED / REJECTED）─────────────────
+  - id: BS006
+    api: "POST /api/refunds"
+    description: "未支付订单不可申请退款"
+    precondition: "order.status=CREATED"
+    api_exact: true                  # 精确匹配 Method+Path，禁用子串兜底（避免误命中同前缀接口）
+    expected_status: 200
+    expected_biz_code: 40009
+    body: {orderId: 1, reason: "未支付订单申请退款"}   # orderId 需替换为真实未支付订单 id
+    risk_level: P0
+  - id: BS007
+    api: "POST /api/refunds"
+    description: "已取消订单不可申请退款"
+    precondition: "order.status=CANCELLED"
+    api_exact: true                  # 精确匹配 Method+Path，禁用子串兜底（避免误命中同前缀接口）
+    expected_status: 200
+    expected_biz_code: 40009
+    body: {orderId: 1, reason: "已取消订单申请退款"}
+    risk_level: P1
+  - id: BS008
+    api: "POST /api/refunds"
+    description: "同一订单已有在途退款时不可重复申请"
+    precondition: "refund.status IN (PENDING, APPROVED)"
+    api_exact: true                  # 精确匹配 Method+Path，禁用子串兜底（避免误命中同前缀接口）
+    expected_status: 200
+    expected_biz_code: 40010          # REFUND_EXISTS
+    body: {orderId: 1, reason: "重复申请退款"}
+    risk_level: P0
+  - id: BS009
+    api: "POST /api/admin/refunds/{id}/review"
+    description: "已审核通过的退款不可重复审核"
+    precondition: "refund.status=APPROVED"
+    api_exact: true                  # 精确匹配 Method+Path，禁用子串兜底（避免误命中同前缀接口）
+    expected_status: 200
+    expected_biz_code: 40011          # REFUND_STATUS_INVALID
+    body: {approved: true, remark: "duplicate review"}
+    risk_level: P0
+  - id: BS010
+    api: "POST /api/admin/refunds/{id}/review"
+    description: "已拒绝的退款不可重复审核"
+    precondition: "refund.status=REJECTED"
+    api_exact: true                  # 精确匹配 Method+Path，禁用子串兜底（避免误命中同前缀接口）
+    expected_status: 200
+    expected_biz_code: 40011
+    body: {approved: true, remark: "duplicate review"}
+    risk_level: P1
+
+  # ── 优惠券状态机（CouponStatus / UserCouponStatus）──────────────────────────
+  - id: BS011
+    api: "POST /api/coupons/{id}/claim"
+    description: "已领取过的优惠券不可重复领取"
+    precondition: "user_coupon 已存在 (userId, couponId)"
+    api_exact: true                  # 精确匹配 Method+Path，禁用子串兜底（避免误命中同前缀接口）
+    expected_status: 200
+    expected_biz_code: 40007          # COUPON_UNAVAILABLE
+    risk_level: P1
+  - id: BS012
+    api: "POST /api/coupons/{id}/claim"
+    description: "过期或已禁用优惠券不可领取"
+    precondition: "coupon.status IN (EXPIRED, DISABLED) 或不在 validFrom~validTo 内"
+    api_exact: true                  # 精确匹配 Method+Path，禁用子串兜底（避免误命中同前缀接口）
+    expected_status: 200
+    expected_biz_code: 40007
+    risk_level: P1
+  - id: BS013
+    api: "POST /api/coupons/{id}/claim"
+    description: "库存为 0 的优惠券不可领取"
+    precondition: "coupon.stock=0"
+    api_exact: true                  # 精确匹配 Method+Path，禁用子串兜底（避免误命中同前缀接口）
+    expected_status: 200
+    expected_biz_code: 40007
+    risk_level: P1
+  - id: BS014
+    api: "POST /api/orders"
+    description: "已使用的优惠券不可再次用于下单"
+    precondition: "user_coupon.status=USED"
+    api_exact: true                  # 精确匹配 Method+Path，禁用子串兜底（避免误命中同前缀接口）
+    expected_status: 200
+    expected_biz_code: 40007
+    body: {addressId: 1, couponId: 1, items: [{productId: 1, quantity: 1}]}
+    risk_level: P1
+
+  # ── 商品状态（ProductStatus / stock）───────────────────────────────────────
+  - id: BS015
+    api: "POST /api/orders"
+    description: "已下架商品不可下单"
+    precondition: "product.status=OFF_SHELF"
+    api_exact: true                  # 精确匹配 Method+Path，禁用子串兜底（避免误命中同前缀接口）
+    expected_status: 200
+    expected_biz_code: 40005          # PRODUCT_OFF_SHELF
+    body: {addressId: 1, items: [{productId: 1, quantity: 1}]}
+    risk_level: P1
+  - id: BS016
+    api: "POST /api/orders"
+    description: "库存不足时不可下单"
+    precondition: "product.stock < items[].quantity"
+    api_exact: true                  # 精确匹配 Method+Path，禁用子串兜底（避免误命中同前缀接口）
+    expected_status: 200
+    expected_biz_code: 40006          # STOCK_NOT_ENOUGH
+    body: {addressId: 1, items: [{productId: 1, quantity: 99999}]}
+    risk_level: P1

@@ -13,7 +13,7 @@
   "properties": {
     "scenario_id": {
       "type": "string",
-      "pattern": "^(scenario_|pairwise_|neg_|regression_)[A-Za-z0-9_.-]+$"
+      "pattern": "^(scenario_|pairwise_|neg_|regression_|story_)[A-Za-z0-9_.-]+$"
     },
     "scenario_type": {
       "type": "string",

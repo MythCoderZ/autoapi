@@ -61,6 +61,45 @@ version: "5.0"
 
 > **functional 模式**：不传 focus_apis → 走全量负向注入 + 全量回归链路。functional/*.yaml 里的每个 API 都需要 N1~N10 覆盖（N9 Content-Type、N10 必选头由注入规则补齐）
 
+### Step 1.1：业务状态机反例（N11，声明式）
+
+N1~N10 覆盖参数校验/鉴权/内容类型/幂等语义，**不覆盖业务状态迁移风险**（如「已支付订单不可取消」「重复审批」）。用可选参数 `--business-state-rules <yaml>` 声明：
+
+```yaml
+rules:
+  - id: BS001
+    api: "PUT /api/orders/{id}/cancel"   # 支持 Method + Path、接口 id、* 通配、子串
+    api_exact: true                      # 关掉子串兜底，只按 Method+Path/id 精确匹配（防同前缀误命中）
+    description: "已支付订单不可取消"
+    precondition: "order.status=PAID"     # 仅记录到 step description/evidence，需由 flow/种子数据准备
+    expected_status: 200                  # body_code 项目：业务异常统一 HTTP 200
+    expected_biz_code: 40009              # 精确业务码：断言 $.code == 40009（非「非成功码即通过」）
+    body: {reason: "user cancel"}          # 可选：触发迁移的业务参数
+    risk_level: P0
+```
+
+**内置规则库**：`patterns/business_state_rules.yaml` —— 16 条基于 `project/` 源码
+（`ResultCode.java` + `OrderService` / `RefundService` / `CouponService` / `ProductService`
+状态枚举）的业务状态机不变量，覆盖订单支付/取消、退款申请/审核、优惠券领取/使用、
+商品下架/库存不足，期望业务码 40005/40006/40007/40009/40010/40011。启用：
+
+```bash
+python scripts/neg_modeler.py --registry <enriched_registry.json> --odg <odg.json> \
+    --business-state-rules patterns/business_state_rules.yaml --output <out>
+# 编排层：orchestrator.py --business-state-rules <上述路径>
+```
+
+- 命中接口 → 注入负向 step（`tags` 含 `BIZ_STATE`、`evidence_kind=plan`、风险等级透传）
+- 未命中任何接口 → `business_state_rules.json` 的 `unmatched` 区 + 告警（规则写法需修正）
+- 规则文件缺失/格式错误/`expected_*` 非整数 → **rc=3 fail closed**（不静默忽略）
+- `expected_biz_code` 只对 `http_status.strategy=body_code` 的 registry 生效：把默认的
+  「`$.code != success`」收紧为「`$.code == <code>`」。否则前置状态没造出来、请求被
+  参数校验挡掉（40001）也算「正确拒绝状态迁移」，正是这类规则要抓的假绿。
+- 前置状态不会被 runner 自动构造：该 step 假定前置状态已由 flow 编排或种子数据准备，
+  `body` 里的 id 类值需替换为满足前置状态的真实数据；属 plan 级待确认证据
+  （`evidence_state=not_run`），不是开箱即跑绿的断言。
+
+
 ### Step 1：负向场景注入（R12）
 
 对每个正向接口 step S，按以下条件注入负向 step：
