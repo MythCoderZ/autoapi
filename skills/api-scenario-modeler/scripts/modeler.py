@@ -1108,6 +1108,12 @@ def _build_step(intf: dict, auth_token_name: str, registry: dict, idx: int,
         for qp in query_params:
             qname = qp.get("name", "") if isinstance(qp, dict) else qp
             qtype = qp.get("type", "string") if isinstance(qp, dict) else "string"
+            qrequired = bool(qp.get("required", False)) if isinstance(qp, dict) else False
+            # 可选 query 参数交给服务端默认值：给 status/page/businessFail 这类可选业务
+            # 参数塞占位值（test/True）会触发 40001 业务校验或切到故障分支，属于
+            # 测试构造副作用（410 起多起假失败均源于此）。
+            if not qrequired:
+                continue
             # D6/D8：query 里的外键同样不得静默填类型默认值
             if _DATA_CONTRACT and re.search(r"[Ii]d$", qname):
                 _qfk = _DB_FK_MAP.get(_to_snake(qname)) if fixtures_out is not None else None
@@ -1131,9 +1137,9 @@ def _build_step(intf: dict, auth_token_name: str, registry: dict, idx: int,
                         "reason": "外键字段无可信来源（未配 --flow-db 或未探测到映射）",
                     })
                 else:
-                    query[qname] = _default_val_for_type(qtype)
+                    query[qname] = _scalar_param_value(qtype)
                 continue
-            query[qname] = _default_val_for_type(qtype)
+            query[qname] = _scalar_param_value(qtype)
         req["query"] = query
 
     # GET/HEAD/DELETE 不带 body；只有写方法且检测到 body 参数才生成
@@ -1161,6 +1167,35 @@ def _build_step(intf: dict, auth_token_name: str, registry: dict, idx: int,
             mp_body[fname] = "test.txt"
         if mp_body:
             req["body"] = mp_body
+
+    # 请求契约（consumes）与特殊协议：按 consumes 设定 Content-Type 与 body 形态，
+    # 避免对 consumes 限定接口发 JSON 触发 415/500，或给文本接口发 JSON 对象。
+    consumes = [str(c).lower() for c in (intf["request"].get("consumes") or [])]
+    path_lower = str(intf.get("full_path") or "").lower()
+    if intf["method"].upper() in ("POST", "PUT", "PATCH"):
+        if path_lower.endswith("/jsonrpc"):
+            req["body"] = {"jsonrpc": "2.0", "id": 1, "method": "echo", "params": []}
+            req["headers"]["Content-Type"] = "application/json"
+        elif path_lower.endswith("/xmlrpc") or path_lower.endswith("/text/xml"):
+            req["body"] = (
+                '<?xml version="1.0"?><methodCall><methodName>echo</methodName>'
+                '<params><param><value><string>test</string></value></param></params></methodCall>')
+            req["headers"]["Content-Type"] = "application/xml"
+        elif any("multipart/form-data" in c for c in consumes):
+            req["headers"]["Content-Type"] = "multipart/form-data"
+            if not isinstance(req.get("body"), dict):
+                req["body"] = {}
+        elif any("application/x-www-form-urlencoded" in c for c in consumes):
+            req["headers"]["Content-Type"] = "application/x-www-form-urlencoded"
+            req["body"] = dict(req.get("query") or {})
+        elif any(c in ("application/xml", "text/xml") for c in consumes):
+            req["headers"]["Content-Type"] = "application/xml"
+            if not isinstance(req.get("body"), (str, bytes)):
+                req["body"] = _dict_to_xml_text(req.get("body"))
+        elif any(c == "text/plain" for c in consumes):
+            req["headers"]["Content-Type"] = "text/plain"
+            if isinstance(req.get("body"), dict) or req.get("body") is None:
+                req["body"] = "test payload"
 
     # D8：发请求前的数据自检（唯一键是否已存在 / 外键是否可解析，body + query 合并记账）
     if _precheck_out:
@@ -1204,7 +1239,10 @@ def _build_step(intf: dict, auth_token_name: str, registry: dict, idx: int,
     resp_type = (intf.get("response") or {}).get("primary_type", "")
     is_binary_response = "Resource" in resp_type or "byte[]" in resp_type or "InputStream" in resp_type
     # detected=false（直接返回对象）时不存在统一包装字段，不能断言 $.code / $.message
-    if detected and not is_binary_response:
+    # 只有响应是统一包装类型（如 Result<...>）才有 $.code/$.msg；String/XML/text/Map
+    # 等非包装响应（含 JSON-RPC 原始报文）不能套 JSONPath code 断言，否则必假失败。
+    _is_wrapped_response = (not resp_type) or (bool(wrapper) and wrapper in resp_type)
+    if detected and not is_binary_response and _is_wrapped_response:
         jsonpath_list.append({
             "path": f"$.{code_field}", "operator": "exists",
             "message": f"响应应包含 {code_field} 字段（检测到 {wrapper or '通用'} 响应格式）",
@@ -1370,6 +1408,108 @@ def _default_val_for_type(t: str) -> Any:
     if t in ("object", "map"):
         return {}
     return ""
+
+
+def _scalar_param_value(t: str) -> Any:
+    """query/path 参数值：必须可序列化为非空标量（或单值列表），禁止 {} / [] / 空串。
+
+    query 参数传 `{}`/`[]`/`""` 会让服务端参数绑定/类型转换失败（Spring 兜底 500），
+    或触发必填/长度校验（40001），把测试构造问题误报成被测服务缺陷。
+    """
+    tl = (t or "").lower()
+    if tl in ("integer", "int", "long", "number", "float", "double", "bigdecimal",
+              "bigint", "short", "byte"):
+        return 1
+    if tl in ("boolean", "bool"):
+        return False
+    if tl in ("array", "list"):
+        return ["test"]
+    return "test"
+
+
+_MAP_KEY_NUMERIC_RE = re.compile(
+    r"(?:amount|price|total|fee|cost|balance|money|paymentamount|version|page|size|limit|"
+    r"count|num|quantity|qty|age|stock|offset|delayms|timeoutms|durationms|timeout|"
+    r"seconds|millis)$", re.I)
+_MAP_KEY_ARRAY_NAMES = ("items", "list", "events", "orders", "records", "rows", "tags", "ids", "users")
+_MAP_KEY_OBJECT_NAMES = ("customer", "address", "payment", "metadata", "config", "payload",
+                         "extra", "params", "filter", "data", "options")
+# 已知语义键的合法默认值：服务端常直接做枚举校验/日期解析（未知渠道抛
+# IllegalArgumentException、List.of(...).contains(null) 抛 NPE 并被兜底成 500），
+# 占位串会被判成服务端未处理异常，这里给业务上可用的合法值。
+_MAP_KEY_SCALAR_TEMPLATES = {
+    "channel": "ALIPAY",
+    "currency": "CNY",
+    "occurredat": "2026-12-21T10:00:00+08:00",
+}
+# 嵌套对象/数组的最小合法模板：服务端对嵌套字段做深层校验
+# （如 customer.name/phone/address{province,city,zip}、items[].sku/quantity/unitPrice），
+# 空对象/空数组会让嵌套字段为 null 触发 NPE 或业务拒绝。
+_MAP_KEY_OBJECT_TEMPLATES = {
+    "customer": {
+        "name": "test customer",
+        "phone": "13800138000",
+        "address": {"province": "广东省", "city": "深圳市", "zip": "518000"},
+    },
+    "address": {"province": "广东省", "city": "深圳市", "zip": "518000"},
+    "payment": {"method": "WALLET"},
+}
+_MAP_KEY_ARRAY_TEMPLATES = {
+    # 兼容两类常见批量项契约：{sku,quantity,unitPrice}（订单明细）与 {name,quantity,price}（批量创建）
+    "items": [{"name": "test item", "sku": "SKU-001", "quantity": 1, "unitPrice": 1, "price": 1}],
+}
+
+
+def _clone_placeholder(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _clone_placeholder(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clone_placeholder(v) for v in value]
+    return value
+
+
+def _map_body_placeholder(name: str) -> Any:
+    """Map<String,Object> 请求体键的占位值：按字段名给对应 JSON 类型。
+
+    服务端对 Map body 里的字段常做强转（(Number) req.get("version")、(List) items、
+    (Map) customer）；统一给字符串会 ClassCastException 兜底 500。这里按
+    「名字语义 → 基本 JSON 类型 / 合法模板」推断，避免占位值本身触发服务端异常。
+    """
+    low = (name or "").lower()
+    if low in _MAP_KEY_SCALAR_TEMPLATES:
+        return _MAP_KEY_SCALAR_TEMPLATES[low]
+    if low in _MAP_KEY_OBJECT_TEMPLATES:
+        return _clone_placeholder(_MAP_KEY_OBJECT_TEMPLATES[low])
+    if low in _MAP_KEY_ARRAY_TEMPLATES:
+        return _clone_placeholder(_MAP_KEY_ARRAY_TEMPLATES[low])
+    if low.endswith("id") or low.endswith("key"):
+        return "test${rand4}"
+    if low.endswith(("url", "link", "website", "callback")):
+        return "https://example.com/${rand4}"
+    if low.endswith("email"):
+        return "test${rand4}@example.com"
+    if low.endswith(("phone", "mobile", "tel")):
+        return "13800138000"
+    if _MAP_KEY_NUMERIC_RE.search(low):
+        return 1
+    if low.endswith("ids") or low in _MAP_KEY_ARRAY_NAMES:
+        return []
+    if low in _MAP_KEY_OBJECT_NAMES:
+        return {}
+    return "test${rand4}"
+
+
+def _dict_to_xml_text(body: Any) -> str:
+    """把占位 dict 转成合法 XML 文本（值做 XML 转义，${var} 占位保留给 runner 解析）。"""
+    if isinstance(body, dict):
+        parts = []
+        for k, v in body.items():
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(k)):
+                continue
+            sv = str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            parts.append(f"<{k}>{sv}</{k}>")
+        return "<request>" + "".join(parts) + "</request>"
+    return "<request><name>test</name><description>test</description></request>"
 
 
 # ── D1~D6：测试数据业务合规性（每个字段值都要能回答"为什么是这个值"） ──
@@ -1835,6 +1975,13 @@ def _build_default_body(intf: dict, registry: dict | None = None,
         if constraints:
             field_constraints[fname] = constraints
 
+        # @RequestBody Map 提取的键：无 DTO 类型声明，按字段名语义给对应 JSON 类型
+        # （数字/数组/对象/字符串），避免字符串强转导致 ClassCastException 兜底 500。
+        if bf.get("source") == "map_body_key":
+            body[fname] = _map_body_placeholder(fname)
+            _record(fname, "map_body_key", guessed=True)
+            continue
+
         # D7：人工数据契约直接采用（人工确认 > 源码推断 > 机器反馈）
         if fname in manual_values:
             body[fname] = manual_values[fname]
@@ -1970,10 +2117,18 @@ def _build_default_body(intf: dict, registry: dict | None = None,
         (re.compile(r"(price|amount|money|fee|cost|total)$", re.I), "1"),
         (re.compile(r"(count|num|quantity|qty|age|size|stock)$", re.I), "1"),
     )
+    # P4-y/@RequestBody Map：map_body_key 字段已按字段名语义给过类型化占位值
+    # （channel=ALIPAY / items=[...] / customer={...}），不能再被字符串语义默认值覆盖成 test${rand4}。
+    _map_body_fields = {
+        bf.get("name") for bf in body_fields
+        if isinstance(bf, dict) and bf.get("source") == "map_body_key"
+    }
     for k, v in list(body.items()):
         # P4-y: 枚举派生字段保留第一个枚举常量（如 status=ON_SALE），
         # 不能被字符串语义默认值覆盖成 test${rand4}（那会触发 JSON 解析/枚举校验失败）。
         if k in enum_fields:
+            continue
+        if k in _map_body_fields:
             continue
         # 已是显式占位符（外部 fixture / 人工契约 / 约束样例）→ 不再被语义默认值覆盖
         if isinstance(v, str) and v.startswith("${") and v.endswith("}"):
@@ -2007,8 +2162,12 @@ def _build_default_body(intf: dict, registry: dict | None = None,
 
     # P0-3: 数组字段（如 xxx.items）默认为空列表会触发 @NotEmpty 校验失败。
     # 优先按嵌套 DTO 的 item_fields 生成元素；否则把同 body 中的标量字段收进元素。
+    # 例外：@RequestBody Map 契约字段（source=map_body_key）为空数组是合法占位，
+    #   不能把同级其它标量搬进元素（会把 customer/currency 等字段从顶层移走）。
     for k, v in list(body.items()):
         if not isinstance(v, list) or len(v) != 0:
+            continue
+        if k in _map_body_fields and k not in array_item_fields:
             continue
         if k in array_item_fields:
             elem = {}
@@ -2483,7 +2642,8 @@ def _build_pairwise_steps(intf: dict, registry: dict, idx_offset: int = 0,
             step = _build_step(intf, "auto_token", registry, idx_offset + ci,
                                role_to_auth_ref, fixtures_out=fixtures_out)
             # 将 pairwise 组合值注入 body / query
-            body = step.get("request", {}).get("body")
+            req = step.get("request") or {}
+            body = req.get("body")
             if isinstance(body, dict):
                 for k, v in combo.items():
                     # 未解析外键入参保持 ${user_input:...} 标记，不被组合值覆盖，
@@ -2491,6 +2651,14 @@ def _build_pairwise_steps(intf: dict, registry: dict, idx_offset: int = 0,
                     if isinstance(body.get(k), str) and body[k].startswith("${user_input:"):
                         continue
                     body[k] = v
+            query = req.get("query")
+            if isinstance(query, dict):
+                for k, v in combo.items():
+                    if k not in query:
+                        continue
+                    if v in (None, "", [], {}):
+                        continue
+                    query[k] = v
             step["name"] = f"{intf['controller'].lower()}_{intf['method'].lower()}_pw{ci}"
             step["description"] = f"[pairwise] {intf['method']} {intf['full_path']} combo={combo}"
             step["tags"] = (step.get("tags") or []) + ["pairwise"]
@@ -2544,6 +2712,12 @@ def _inject_resource_prep(intf: dict, steps: list[dict], registry: dict,
 
     prep_steps = []
 
+    _map_body_keys = {
+        f.get("name")
+        for f in ((intf.get("request") or {}).get("body_fields") or [])
+        if isinstance(f, dict) and f.get("source") == "map_body_key"
+    }
+
     def _walk_fk(container, step):
         """P4-z: 递归遍历 body，对任何层级的 xxxId 字段（含嵌套数组 items[].productId）
         插入真实创建前置步骤并替换为 ctx 引用。原实现只扫描顶层 body 键，
@@ -2569,6 +2743,10 @@ def _inject_resource_prep(intf: dict, steps: list[dict], registry: dict,
                     None,
                 )
                 if not producer:
+                    # @RequestBody Map 的键（如 subscriptionId/deliveryId）是服务端契约字段，
+                    # 删除会让服务端读到 null 触发 NPE 500；保留占位值交给业务校验返回 40401。
+                    if param in _map_body_keys:
+                        continue
                     container.pop(param, None)
                     continue
                 prep = _build_step(producer, "auto_token", registry, 0, role_to_auth_ref)
@@ -2699,10 +2877,10 @@ def _build_single_interface_scenario(intf: dict, login_ep: str, registry: dict,
         pname = pp.get("name", "") if isinstance(pp, dict) else pp
         ptype = pp.get("type", "string") if isinstance(pp, dict) else "string"
         if pname:
-            # P0-3: 路径参数不能是空字符串，否则路径不完整；用非空默认值
-            pval = _default_val_for_type(ptype)
+            # P0-3: 路径参数不能是空字符串/空对象，否则路径不完整；用非空合法标量
+            pval = _scalar_param_value(ptype)
             if pval == "":
-                pval = "1" if ptype in ("integer", "int", "long", "number") else "test"
+                pval = "1"
             variables.append({"name": pname, "value": pval, "strategy": "literal"})
     # P0-3: 路径模板中的变量（如 /api/xxx/{id}/claim）可能未被 detector 识别为
     # path_params，仍需声明默认值，否则 ${id} 无法解析导致请求未发送。

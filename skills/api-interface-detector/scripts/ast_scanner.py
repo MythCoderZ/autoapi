@@ -19,6 +19,38 @@ HTTP_METHOD_MAP = {
     "DeleteMapping": "DELETE", "PatchMapping": "PATCH", "RequestMapping": None,
 }
 
+# Spring MediaType 常量 → MIME 字符串（@PostMapping(consumes = MediaType.APPLICATION_XML_VALUE)）
+_MEDIA_TYPE_CONSTANTS = {
+    "APPLICATION_JSON_VALUE": "application/json",
+    "APPLICATION_XML_VALUE": "application/xml",
+    "APPLICATION_FORM_URLENCODED_VALUE": "application/x-www-form-urlencoded",
+    "MULTIPART_FORM_DATA_VALUE": "multipart/form-data",
+    "TEXT_PLAIN_VALUE": "text/plain",
+    "TEXT_XML_VALUE": "text/xml",
+    "APPLICATION_OCTET_STREAM_VALUE": "application/octet-stream",
+}
+
+
+def _extract_consumes(ann_node: Any) -> list[str]:
+    """提取 Mapping 注解的 consumes = ...（字符串字面量或 MediaType 常量，支持数组）。"""
+    arg_list = _get_child(ann_node, "annotation_argument_list")
+    if arg_list is None:
+        return []
+    text_all = _node_text(arg_list)
+    m = re.search(r"consumes\s*=\s*(\{[^}]*\}|\"[^\"]*\"|[A-Za-z_][\w.]*)", text_all)
+    if not m:
+        return []
+    raw = m.group(1)
+    values: list[str] = []
+    for lit in re.findall(r'"([^"]*)"', raw):
+        if lit and lit not in values:
+            values.append(lit)
+    for const in re.findall(r"(?:MediaType\.)?([A-Z][A-Z0-9_]+_VALUE)", raw):
+        mime = _MEDIA_TYPE_CONSTANTS.get(const)
+        if mime and mime not in values:
+            values.append(mime)
+    return values
+
 # 通用修复 R1: 免鉴权注解全局集合
 # 初始化时是空集，detector.main() 预扫描后会调用 PERMIT_ANNOTATIONS.update(...) 同步项目自定义注解
 # 同时包含 Spring 标准免鉴权注解名（@PermitAll 的目标注解）
@@ -82,6 +114,9 @@ class ControllerMethod:
     auth_required: bool = True
     returns_async: bool = False
     returns_entity: str = ""
+    consumes: list[str] = field(default_factory=list)
+    # @RequestBody Map<String, Object> 无 DTO 字段时，从方法体提取的 body 键名
+    map_body_keys: list[str] = field(default_factory=list)
     location: str = ""
     source_file: str = ""
     profiles: list[str] = field(default_factory=lambda: ["*"])
@@ -323,11 +358,13 @@ class ASTBridge:
 
         http_method = None
         method_paths: list[str] = [""]
+        consumes: list[str] = []
         for ann in annotations:
             name = _annotation_name(ann)
             if name in HTTP_METHOD_MAP:
                 method_paths = _annotation_args(ann) or [""]
                 http_method = HTTP_METHOD_MAP[name]
+                consumes = _extract_consumes(ann)
                 if http_method is None:
                     req_meth_text = _node_text(ann)
                     m = re.search(r'RequestMethod\.(\w+)', req_meth_text)
@@ -353,6 +390,7 @@ class ASTBridge:
 
         formal_params = _get_child(method_decl, "formal_parameters")
         path_params, query_params, file_params, body_type, body_is_dto = self._parse_formal_params(formal_params)
+        map_body_keys = self._extract_map_body_keys(method_decl, formal_params)
         loc_rel = Path(fp).parent.name + "/" + Path(fp).name
 
         auth_required = True
@@ -395,6 +433,8 @@ class ASTBridge:
                 returns_entity=return_type,
                 body_type=body_type,
                 body_is_dto=body_is_dto,
+                consumes=consumes,
+                map_body_keys=map_body_keys,
                 path_params=list(path_params),
                 query_params=list(query_params),
                 file_params=list(file_params),
@@ -403,6 +443,62 @@ class ASTBridge:
                 source_file=fp,
             ))
         return method_variants
+
+    def _extract_map_body_keys(self, method_decl: Any, formal_params: Any) -> list[str]:
+        """@RequestBody Map 参数：从方法体提取 `body.get("key")` 等引用的顶层键名。
+
+        这类接口没有 DTO 字段声明，场景生成器无从知道请求体应包含什么键；
+        缺键会让服务端读 null 触发 NPE → 兜底 500。提取键名后作为 body_fields 占位，
+        让请求体至少满足结构，服务端能走到业务校验分支（40001/40401）而不是抛异常。
+        """
+        if formal_params is None:
+            return []
+        param_names: list[str] = []
+        for fp_node in _get_all_children(formal_params, "formal_parameter"):
+            ann_names = [_annotation_name(a) for a in _get_annotations(fp_node)]
+            if "RequestBody" not in ann_names:
+                continue
+            type_node = None
+            for _kind in ("type_identifier", "generic_type", "scoped_type_identifier",
+                          "integral_type", "floating_point_type", "boolean_type", "array_type"):
+                type_node = _get_child(fp_node, _kind)
+                if type_node is not None:
+                    break
+            jt = _node_text(type_node).strip() if type_node is not None else ""
+            short = jt.split("<")[0].split(".")[-1].strip()
+            if short not in ("Map", "HashMap", "LinkedHashMap", "Object", "JSONObject"):
+                continue
+            pname = ""
+            for child in fp_node.children:
+                if child.type in ("identifier", "variable_declarator"):
+                    pname = (_node_text(_get_child(child, "identifier"))
+                             if child.type == "variable_declarator" else _node_text(child))
+                    break
+            if pname:
+                param_names.append(pname)
+        if not param_names:
+            return []
+        body_text = _node_text(method_decl)
+        # 常见写法 `Map<String, Object> b = body == null ? new LinkedHashMap<>() : body;`
+        # 后续用局部别名 b.get("key") 读字段；把别名一并纳入提取。
+        scan_names = list(param_names)
+        for pname in param_names:
+            alias_re = re.compile(
+                r"(?:Map\s*<[^>]*>|var)\s+(\w+)\s*=\s*[^;]*\b" + re.escape(pname) + r"\b")
+            for m in alias_re.finditer(body_text):
+                alias = m.group(1)
+                if alias not in scan_names:
+                    scan_names.append(alias)
+        keys: list[str] = []
+        for pname in scan_names:
+            pat = re.compile(
+                r"\b" + re.escape(pname)
+                + r"\.(?:get|getOrDefault|containsKey|remove)\s*\(\s*\"([^\"]{1,64})\"")
+            for m in pat.finditer(body_text):
+                k = m.group(1)
+                if k not in keys:
+                    keys.append(k)
+        return keys
 
     def _parse_formal_params(
         self, formal_params: Any
@@ -446,7 +542,16 @@ class ASTBridge:
             annotations = _get_annotations(fp_node)
             ann_names = [_annotation_name(a) for a in annotations]
 
-            type_node = _get_child(fp_node, "type_identifier") or _get_child(fp_node, "generic_type")
+            # 类型节点：除 type_identifier/generic_type 外，原始类型（int/long/boolean/...）
+            # 在 tree-sitter-java 中分别是 integral_type/floating_point_type/boolean_type，
+            # 数组是 array_type；漏掉它们会让 `@RequestParam int value` 被当成 Object → object。
+            type_node = None
+            for _kind in ("type_identifier", "generic_type", "integral_type",
+                          "floating_point_type", "boolean_type", "void_type",
+                          "array_type", "scoped_type_identifier"):
+                type_node = _get_child(fp_node, _kind)
+                if type_node is not None:
+                    break
             java_type = _node_text(type_node).strip() if type_node else "Object"
             short_type = java_type.split("<")[0].split(".")[-1].strip()
             pname = ""

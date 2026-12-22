@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 import random
 import re
@@ -216,6 +217,92 @@ def _classify_failure(sr: dict, step: dict, prev_steps: list[dict],
         if _env:
             return _env
 
+    # 业务码包装的鉴权失败：不少服务把鉴权错误包成 HTTP 200 + 非 0 业务码
+    # （如 code=40101 / msg="未认证或 token 无效"）。此时响应体明确是鉴权语义，
+    # 属用例/环境缺凭据（auth_missing），不得判成被测服务业务缺陷。
+    # 仅对非负向、非推断步骤生效，且必须有业务码 + 鉴权关键字双重证据。
+    if actual_status is not None and 200 <= actual_status < 400 \
+            and not ("negative" in (step.get("tags") or [])
+                     or "inference" in (step.get("tags") or [])):
+        _body_obj: dict | None = None
+        if isinstance(body_text, str) and body_text.lstrip().startswith("{"):
+            try:
+                _parsed = json.loads(body_text)
+                if isinstance(_parsed, dict):
+                    _body_obj = _parsed
+            except ValueError:
+                _body_obj = None
+        if _body_obj is None and isinstance(body_text, str):
+            # 截断的响应体可能不是合法 JSON，用关键字兜底提取 code/msg
+            _mc = re.search(r'"code"\s*:\s*"?(-?\d+)"?', body_text)
+            _mm = re.search(r'"(?:msg|message)"\s*:\s*"([^"]{0,120})"', body_text)
+            if _mc and _mm:
+                _body_obj = {"code": _mc.group(1), "msg": _mm.group(1)}
+        if _body_obj is not None:
+            _bcode = _body_obj.get("code")
+            _bmsg = str(_body_obj.get("msg") or _body_obj.get("message")
+                        or _body_obj.get("error") or "")
+            _auth_msg_pats = (
+                r"未认证", r"未登录", r"未授权", r"登录(?:失效|已过期|超时)",
+                r"token.{0,10}(?:无效|过期|失效|缺失|非法|错误)",
+                r"unauthori[sz]ed", r"authentication\s+required", r"access\s+denied",
+                # 权限不足同样属于凭证/角色配置问题（账号角色与接口要求不匹配）
+                r"需要.{0,10}角色", r"权限不足", r"无权限", r"没有权限",
+                r"forbidden", r"permission\s+denied", r"insufficient\s+permission",
+            )
+            # 请求侧输入不合法（参数校验 / 请求体解析 / 凭据错误）：
+            # 正向场景出现这类业务码说明用例构造的请求不满足接口契约，服务端拒绝是正确行为，
+            # 不得归类为被测服务业务缺陷（否则 40001/40002/40004 全被误报成 real_bug）。
+            _param_msg_pats = (
+                r"参数.{0,6}(?:错误|非法|无效|不合法|缺失|不能为空|校验)",
+                r"不能为空", r"必填", r"长度必须", r"长度应在", r"格式应",
+                r"格式错误", r"格式不正确", r"类型错误", r"校验失败",
+                r"^\s*[A-Za-z_][\w]*\s*[:：]",       # 字段级校验（username: ...）
+                # 中文业务校验消息（缺字段 / 非法枚举值 / 必填约束 / 值不存在等）
+                r"缺少", r"缺失", r"非法", r"无效", r"不合法",
+                r"必须(?:为|是|包含|大于|小于|等于|在|以|提供)",
+                r"不能超过", r"超出.{0,6}(?:范围|限制|长度)", r"应为",
+                r"不支持", r"不存在", r"未找到", r"重复", r"已存在",
+                r"未知.{0,10}(?:开关|参数|状态|类型|枚举)",
+                r"invalid\s+param", r"validation", r"must\s+not\s+be",
+                r"请求体类型", r"JSON\s*解析错误", r"json\s*parse",
+                r"parse\s+error", r"malformed", r"bad\s+request",
+                r"unsupported\s+media\s+type", r"method\s+not\s+allowed",
+            )
+            _cred_msg_pats = (
+                r"用户名或密码错误", r"密码错误", r"账号不存在", r"用户不存在",
+                r"bad\s+credentials", r"login\s+failed", r"invalid\s+password",
+            )
+            _non_success = _bcode is not None and not (
+                isinstance(_bcode, bool) or _bcode == 0 or _bcode == "0")
+            if _non_success and any(re.search(p, _bmsg, re.I) for p in _auth_msg_pats):
+                return {
+                    "category": "auth_missing",
+                    "evidence": [
+                        f"HTTP {actual_status} 但业务码={_bcode!r} 提示鉴权/权限失败：{_bmsg[:80]}",
+                        "鉴权凭证/角色缺失属于用例或环境问题，不判被测服务业务缺陷",
+                    ],
+                    "confidence": 0.85,
+                }
+            if _non_success and any(re.search(p, _bmsg, re.I) for p in _cred_msg_pats):
+                return {
+                    "category": "auth_missing",
+                    "evidence": [
+                        f"HTTP {actual_status} 但业务码={_bcode!r} 提示登录凭据错误：{_bmsg[:80]}",
+                        "账号/密码不匹配属于测试数据问题，不判被测服务业务缺陷",
+                    ],
+                    "confidence": 0.85,
+                }
+            if _non_success and any(re.search(p, _bmsg, re.I) for p in _param_msg_pats):
+                return {
+                    "category": "param_invalid",
+                    "evidence": [
+                        f"HTTP {actual_status} 但业务码={_bcode!r} 提示请求参数/协议不合法：{_bmsg[:80]}",
+                        "请求侧输入不合法属用例构造问题（非服务端缺陷），服务端拒绝为正确行为",
+                    ],
+                    "confidence": 0.82,
+                }
+
     if actual_status in (401, 403):
         auth_pats = [
             r"unauthorized", r"forbidden", r"accessdenied", r"authentication",
@@ -375,27 +462,75 @@ def _classify_failure(sr: dict, step: dict, prev_steps: list[dict],
     }
 
 
+def _header_lookup(headers: dict | None, name: str) -> str:
+    for k, v in (headers or {}).items():
+        if str(k).lower() == name.lower():
+            return str(v)
+    return ""
+
+
+def _drop_header(headers: dict, name: str) -> None:
+    for k in list(headers.keys()):
+        if str(k).lower() == name.lower():
+            headers.pop(k, None)
+
+
 def _do_http_request(method: str, url: str, headers: dict, query: dict,
                      body: Any, timeout: float) -> requests.Response:
+    headers = dict(headers or {})
+    query = dict(query or {})
     kwargs: dict[str, Any] = {"headers": headers, "params": query, "timeout": timeout}
+    content_type = _header_lookup(headers, "Content-Type").lower()
+    upload_method = method.upper() in ("POST", "PUT", "PATCH")
+
     # P0-3: 文件上传接口（@RequestParam MultipartFile）需要 multipart/form-data。
     # file 可能在 body 或 query 中，检测后转为 multipart 上传测试文件。
     file_field = None
     if isinstance(body, dict) and "file" in body and len(body) <= 3:
         file_field = body.get("file")
-    elif isinstance(query, dict) and "file" in query:
+    elif "file" in query:
         file_field = query.get("file")
         query = {k: v for k, v in query.items() if k != "file"}
         kwargs["params"] = query
-    if file_field is not None and method in ("POST", "PUT", "PATCH"):
+
+    if upload_method and "multipart/form-data" in content_type:
+        # consumes=multipart/form-data：把 body 拆成文件 part（文件名样式/文件类字段）
+        # 与普通表单 part；Content-Type 交给 requests 重新生成带 boundary 的头。
+        files: dict[str, Any] = {}
+        data: dict[str, Any] = {}
+        body_dict = body if isinstance(body, dict) else ({"body": body} if body is not None else {})
+        for k, v in body_dict.items():
+            if v in (None, ""):
+                continue
+            sv = str(v)
+            if (re.search(r"\.(txt|json|xml|csv|png|jpg|bin)$", sv, re.I)
+                    or any(tok in str(k).lower() for tok in ("file", "avatar", "docs", "image", "upload"))):
+                files[k] = (sv, b"test file content for api verification", "application/octet-stream")
+            else:
+                data[k] = sv
+        if not files:
+            files = {"file": ("test.txt", b"test file content for api verification", "text/plain")}
+        _drop_header(headers, "Content-Type")
+        kwargs["headers"] = headers
+        kwargs["files"] = files
+        if data:
+            kwargs["data"] = data
+    elif file_field is not None and upload_method:
         import io
         file_name = file_field if isinstance(file_field, str) and file_field else "test.txt"
         file_bytes = io.BytesIO(b"test file content for api verification")
         kwargs["files"] = {"file": (file_name, file_bytes, "text/plain")}
-        headers.pop("Content-Type", None)
+        _drop_header(headers, "Content-Type")
         kwargs["headers"] = headers
-    elif body is not None and method in ("POST", "PUT", "PATCH"):
-        if isinstance(body, (dict, list)):
+    elif body is not None and upload_method:
+        if "application/x-www-form-urlencoded" in content_type:
+            # 表单提交：必须走 urlencoded 编码，发 JSON 会被服务端按内容类型拒绝
+            kwargs["data"] = body if isinstance(body, dict) else {"data": body}
+        elif ("application/xml" in content_type or "text/xml" in content_type
+              or "text/plain" in content_type):
+            kwargs["data"] = (json.dumps(body, ensure_ascii=False)
+                              if isinstance(body, (dict, list)) else body)
+        elif isinstance(body, (dict, list)):
             kwargs["json"] = body
         else:
             kwargs["data"] = body

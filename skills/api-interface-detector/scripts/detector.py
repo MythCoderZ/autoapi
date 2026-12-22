@@ -63,6 +63,17 @@ HTTP_METHOD_MAP = {
     "DeleteMapping": "DELETE", "PatchMapping": "PATCH", "RequestMapping": None,
 }
 
+# Spring MediaType 常量 → MIME 字符串（解析 @PostMapping(consumes = ...) 用）
+_MEDIA_TYPE_CONSTANTS = {
+    "APPLICATION_JSON_VALUE": "application/json",
+    "APPLICATION_XML_VALUE": "application/xml",
+    "APPLICATION_FORM_URLENCODED_VALUE": "application/x-www-form-urlencoded",
+    "MULTIPART_FORM_DATA_VALUE": "multipart/form-data",
+    "TEXT_PLAIN_VALUE": "text/plain",
+    "TEXT_XML_VALUE": "text/xml",
+    "APPLICATION_OCTET_STREAM_VALUE": "application/octet-stream",
+}
+
 # Spring 标准 Mapping 的元注解继承链（用于识别项目自定义注解如 @AnonymousPostMapping）
 _SPRING_MAPPING_HIERARCHY: dict[str, str] = {
     "GetMapping": "GET", "PostMapping": "POST", "PutMapping": "PUT",
@@ -702,6 +713,7 @@ def scan_controllers(java_files: list[str]) -> tuple[list[ControllerMethod], dic
                 description=meth.get("description", ""),
                 body_type=meth.get("body_type", ""),
                 body_is_dto=meth.get("body_is_dto", False),
+                consumes=meth.get("consumes", []) or [],
                 path_params=meth.get("path_params", []),
                 query_params=meth.get("query_params", []),
                 file_params=meth.get("file_params", []) or [],
@@ -716,6 +728,23 @@ def scan_controllers(java_files: list[str]) -> tuple[list[ControllerMethod], dic
             )
             methods.append(cm)
     return methods, controller_file_map
+
+
+def _extract_consumes_regex(ann_text: str) -> list[str]:
+    """正则提取 Mapping 注解的 consumes（字符串字面量或 MediaType 常量）。"""
+    m = re.search(r"consumes\s*=\s*(\{[^}]*\}|\"[^\"]*\"|[A-Za-z_][\w.]*)", ann_text or "")
+    if not m:
+        return []
+    raw = m.group(1)
+    values: list[str] = []
+    for lit in re.findall(r'"([^"]*)"', raw):
+        if lit and lit not in values:
+            values.append(lit)
+    for const in re.findall(r"(?:MediaType\.)?([A-Z][A-Z0-9_]+_VALUE)", raw):
+        mime = _MEDIA_TYPE_CONSTANTS.get(const)
+        if mime and mime not in values:
+            values.append(mime)
+    return values
 
 
 def _extract_mapping_methods(text: str, mapping_map: dict[str, str] | None = None) -> list[dict]:
@@ -751,6 +780,7 @@ def _extract_mapping_methods(text: str, mapping_map: dict[str, str] | None = Non
                     "path": (deduped_paths or ["/"])[0],
                     "method_name": "",
                     "line": i + 1,
+                    "consumes": _extract_consumes_regex(stripped),
                 }
                 break
         if pending_mapping:
@@ -3905,6 +3935,8 @@ def build_registry(
                 for p in getattr(cm, "file_params", []) or []
             ],
         }
+        if getattr(cm, "consumes", None):
+            request_obj["consumes"] = list(cm.consumes)
         if cm.body_type:
             request_obj["body_type"] = cm.body_type
         if cm.body_is_dto and java_files:
@@ -3913,6 +3945,13 @@ def build_registry(
             request_obj["body_fields"] = visible
             request_obj["body_fields_total"] = len(dto_fields)
             request_obj["body_fields_inherited"] = sum(1 for f in dto_fields if f.get("inherited_from"))
+        elif getattr(cm, "map_body_keys", None) and not request_obj.get("body_fields"):
+            # @RequestBody Map 无 DTO 字段：以方法体读取的键名作为占位字段，
+            # 避免请求体缺键导致服务端 NPE 兜底 500（服务端契约未知，不臆造嵌套结构）
+            request_obj["body_fields"] = [
+                {"name": k, "type": "string", "required": False, "source": "map_body_key"}
+                for k in cm.map_body_keys
+            ]
             # D1：请求侧约束驱动取值（可选）。复用响应侧 Observation→Confirmation，
             # 只挂 confirmed 约束，避免把不可判定约束用于生成"业务合法值"。
             if _DETECTOR_REQUEST_CONSTRAINTS:

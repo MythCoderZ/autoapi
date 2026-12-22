@@ -1436,6 +1436,11 @@ def _write_gate_decision(out_dir: Path, pipeline_mode: str, stages: dict[str, bo
                     blockers.append(f"defect_scenarios:{rep['defect_scenarios']}")
                 if rep.get("not_verified_scenarios"):
                     advisories.append(f"not_verified_scenarios:{rep['not_verified_scenarios']}")
+                # Z1 收口：场景声明了 db_asserts 但数据侧取证不可用（典型为未配置 DB 连接），
+                # 场景已降级 not_verified；这里必须阻断，避免 DB 断言零执行仍绿灯。
+                _db_unavail = int(rep.get("data_evidence_unavailable_scenarios") or 0)
+                if _db_unavail:
+                    blockers.append(f"data_evidence_unavailable:{_db_unavail}")
                 # N3（第零批收口）：观察项失败（unknown 分类）此前既不进 blocker 也返回 0，
                 # 使「非 5xx 状态码不匹配 / DB-only 失败 / 缺省期望值」等未决失败藏在绿灯里。
                 # 默认阻断，--allow-observations 显式放行（降级为 advisory）。

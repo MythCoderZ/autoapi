@@ -20,6 +20,7 @@ import argparse
 import copy
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -84,13 +85,45 @@ def _set_leaf(node: Any, path: tuple, value: Any) -> None:
     cur[path[-1]] = value
 
 
+_VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][\w]*)\}")
+
+
+def _protected_vars(scenario: dict) -> set[str]:
+    """认证链 / 前置链引用的变量不可当作被测输入变异。
+
+    这些变量供 roles.auth（注册/登录）与 prep 步骤使用：一旦被边界值变异
+    （例如把 test_username 改成空串），前缀步骤鉴权失败，后续所有步骤返回
+    鉴权错误并被误判为被测服务缺陷（假红）。
+    """
+    texts: list[str] = [
+        json.dumps(scenario.get("roles") or [], ensure_ascii=False),
+        json.dumps(scenario.get("setup") or {}, ensure_ascii=False),
+    ]
+    for step in scenario.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        name = str(step.get("name") or "")
+        if name.startswith("prep") or name.startswith("auth") or step.get("phase") in ("prep", "setup"):
+            texts.append(json.dumps(step, ensure_ascii=False))
+    protected: set[str] = set()
+    for text in texts:
+        protected.update(_VAR_REF_RE.findall(text))
+    return protected
+
+
 def _targets(scenario: dict, include_writes: bool) -> list[dict]:
     """收集可变异点：variables 的 literal 值 + 读接口 request.body 叶子。"""
     targets: list[dict] = []
+    protected = _protected_vars(scenario)
     for var in scenario.get("variables") or []:
         if var.get("strategy", "literal") != "literal":
             continue
+        if var.get("name") in protected:
+            continue
         value = var.get("value")
+        # 空值（含 auto_token 这类待运行期填充的占位变量）没有边界探索意义
+        if value is None or value == "":
+            continue
         if isinstance(value, (bool, int, float, str)):
             targets.append({"kind": "variable", "name": var.get("name"), "value": value})
     for step in scenario.get("steps") or []:

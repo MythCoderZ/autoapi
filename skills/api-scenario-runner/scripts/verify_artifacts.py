@@ -434,11 +434,28 @@ def _check_aggregate(doc: dict, rel: str, audit: Audit) -> None:
                     f"total_scenarios={int(declared)} 与明细 {len(scenarios)} 条不一致", file=rel)
     pass_like = sum(1 for s in scenarios
                     if isinstance(s, dict) and s.get("status") in _PASS_LIKE)
+    strict_passed = sum(1 for s in scenarios
+                        if isinstance(s, dict) and s.get("status") == "passed")
     declared_passed = _num(doc.get("passed_scenarios"))
-    if declared_passed is not None and declared_passed != pass_like:
+    if declared_passed is not None and declared_passed != strict_passed:
         audit.error("consistency",
-                    f"passed_scenarios={int(declared_passed)} 与通过态明细 {pass_like} 条不一致",
+                    f"passed_scenarios={int(declared_passed)} 与 status=passed 明细 "
+                    f"{strict_passed} 条不一致（passed_with_skips 不计入 passed_scenarios）",
                     file=rel)
+    declared_pws = _num(doc.get("passed_with_skips_scenarios"))
+    if declared_pws is not None:
+        actual_pws = pass_like - strict_passed
+        if declared_pws != actual_pws:
+            audit.error("consistency",
+                        f"passed_with_skips_scenarios={int(declared_pws)} 与 "
+                        f"status=passed_with_skips 明细 {actual_pws} 条不一致", file=rel)
+    declared_observed = _num(doc.get("observed_scenarios"))
+    if declared_observed is not None:
+        actual_pws = pass_like - strict_passed
+        if declared_observed != actual_pws:
+            audit.error("consistency",
+                        f"observed_scenarios={int(declared_observed)} 与 "
+                        f"passed_with_skips 明细 {actual_pws} 条不一致", file=rel)
     for sum_key, decl_key in (("steps_total", "total_steps"),
                               ("steps_passed", "passed_steps"),
                               ("steps_failed", "failed_steps")):
@@ -470,18 +487,43 @@ def _check_scenario_report(doc: dict, rel: str, audit: Audit) -> None:
         audit.error("consistency",
                     f"summary.passed={int(passed)} 与步骤 passed={actual_passed} 不一致", file=rel)
     failed = _num(summary.get("failed"))
-    actual_failed = sum(1 for s in statuses if s == "failed")
-    if failed is not None and failed != actual_failed:
+    failed_steps = [s for s in steps if isinstance(s, dict)
+                    and s.get("status") in ("failed", "failed_inference_assertion")]
+    # 推断型步骤（evidence_kind=inference）的失败只作观察告警，不计缺陷
+    defect_steps = [s for s in failed_steps
+                    if s.get("evidence_kind") != "inference"
+                    and (s.get("failure_classification") or {}).get("category") == "real_bug"]
+    if failed is not None:
+        # 兼容两种口径：summary.failed 既可能记缺陷数（新口径，defaults/defects），
+        # 也可能记失败步骤数（旧口径）。两者都自洽即可，但不能凭空对不上。
+        if failed not in (len(defect_steps), len(failed_steps)):
+            audit.error("consistency",
+                        f"summary.failed={int(failed)} 与缺陷步骤 {len(defect_steps)} / "
+                        f"失败步骤 {len(failed_steps)} 均不一致", file=rel)
+    st = str(doc.get("final_status") or "")
+    if st == "passed" and failed_steps:
         audit.error("consistency",
-                    f"summary.failed={int(failed)} 与步骤 failed={actual_failed} 不一致", file=rel)
-    if str(doc.get("final_status") or "") in _PASS_LIKE and actual_failed:
+                    f"final_status=passed 但存在 {len(failed_steps)} 个失败步骤", file=rel)
+    if st in _PASS_LIKE and defect_steps:
         audit.error("consistency",
-                    f"final_status={doc.get('final_status')} 但存在 {actual_failed} 个 failed 步骤",
-                    file=rel)
+                    f"final_status={st} 但存在 {len(defect_steps)} 个真实缺陷步骤", file=rel)
+    if st in _PASS_LIKE:
+        _unavailable = [s for s in steps if isinstance(s, dict)
+                        and (s.get("data_evidence") or {}).get("unavailable")]
+        if _unavailable:
+            audit.error("consistency",
+                        f"final_status={st} 但 {len(_unavailable)} 个步骤的数据侧取证不可用"
+                        "（DB 断言未执行，场景必须降级 not_verified）", file=rel)
 
 
 def _check_coverage(doc: dict, rel: str, audit: Audit) -> None:
-    """coverage_report.json：计数、比率与 id 列表必须互相自洽。"""
+    """coverage_report.json：计数、比率与 id 列表必须互相自洽。
+
+    口径：covered = 有 step 引用；not_generated = registry − covered；
+    uncovered = not_generated ∪ generated_but_failed = registry − passed。
+    因此 uncovered 与 covered 天然重叠（重叠部分即 failed），不能再按
+    「covered + uncovered + excluded == total」求和。
+    """
     total = _num(doc.get("total_apis_in_registry"))
     ids = doc.get("covered_api_ids")
     covered = _num(doc.get("covered_apis"))
@@ -497,21 +539,68 @@ def _check_coverage(doc: dict, rel: str, audit: Audit) -> None:
                         file=rel)
     generated = doc.get("generated_coverage") or {}
     passed_cov = doc.get("passed_coverage") or {}
+    unver_cov = doc.get("unverified_coverage") or {}
+    covered_ids = set(ids or [])
     gen_ids = set(generated.get("covered_api_ids") or []) if isinstance(generated, dict) else set()
+    if not gen_ids:
+        gen_ids = covered_ids
     pass_ids = set(passed_cov.get("covered_api_ids") or []) if isinstance(passed_cov, dict) else set()
-    extra = pass_ids - gen_ids
-    if gen_ids and extra:
+    unver_ids = set(unver_cov.get("covered_api_ids") or []) if isinstance(unver_cov, dict) else set()
+    failed_ids = set(doc.get("failed_api_ids") or [])
+    if gen_ids and pass_ids - gen_ids:
         audit.error("consistency",
-                    f"passed_coverage 含 {len(extra)} 个未被 generated_coverage 覆盖的接口",
-                    file=rel, evidence=", ".join(sorted(extra)[:5]))
-    uncovered = doc.get("uncovered_api_ids")
-    if total and isinstance(ids, list) and isinstance(uncovered, list):
-        excluded = doc.get("excluded_quarantined") or []
-        counted = len(ids) + len(uncovered) + len(excluded)
-        if counted != total:
+                    f"passed_coverage 含 {len(pass_ids - gen_ids)} 个未被 generated_coverage 覆盖的接口",
+                    file=rel, evidence=", ".join(sorted(pass_ids - gen_ids)[:5]))
+    if gen_ids and unver_ids - gen_ids:
+        audit.error("consistency",
+                    f"unverified_coverage 含 {len(unver_ids - gen_ids)} 个未覆盖接口",
+                    file=rel, evidence=", ".join(sorted(unver_ids - gen_ids)[:5]))
+    if pass_ids & unver_ids:
+        audit.error("consistency",
+                    f"passed 与 unverified 存在 {len(pass_ids & unver_ids)} 个交集接口",
+                    file=rel, evidence=", ".join(sorted(pass_ids & unver_ids)[:5]))
+    if failed_ids:
+        if failed_ids - gen_ids:
             audit.error("consistency",
-                        f"covered {len(ids)} + uncovered {len(uncovered)} + excluded "
-                        f"{len(excluded)} != total {int(total)}", file=rel)
+                        f"failed_api_ids 含 {len(failed_ids - gen_ids)} 个未覆盖接口", file=rel)
+        if failed_ids & pass_ids:
+            audit.error("consistency",
+                        f"failed 与 passed 存在 {len(failed_ids & pass_ids)} 个交集接口", file=rel)
+    reason = doc.get("uncovered_reason") or {}
+    uncovered = doc.get("uncovered_api_ids")
+    ng = set(reason.get("not_generated") or []) if isinstance(reason, dict) else set()
+    gf = set(reason.get("generated_but_failed") or []) if isinstance(reason, dict) else set()
+    if reason and isinstance(uncovered, list):
+        if ng & gf:
+            audit.error("consistency",
+                        f"uncovered_reason 的 not_generated 与 generated_but_failed 存在 "
+                        f"{len(ng & gf)} 个交集", file=rel)
+        if set(uncovered) != (ng | gf):
+            audit.error("consistency",
+                        f"uncovered_api_ids({len(uncovered)}) 与 uncovered_reason 并集"
+                        f"({len(ng | gf)}) 不一致", file=rel)
+        if failed_ids and failed_ids != gf:
+            audit.error("consistency",
+                        f"failed_api_ids({len(failed_ids)}) 与 generated_but_failed"
+                        f"({len(gf)}) 不一致", file=rel)
+    if total and covered_ids:
+        if ng and (covered_ids & ng):
+            audit.error("consistency",
+                        f"covered_api_ids 与 not_generated 存在 {len(covered_ids & ng)} 个交集",
+                        file=rel)
+        if ng and len(covered_ids) + len(ng) != total:
+            audit.error("consistency",
+                        f"covered({len(covered_ids)}) + not_generated({len(ng)}) != total {int(total)}",
+                        file=rel)
+        excluded = set(doc.get("excluded_quarantined") or [])
+        if excluded and ng and (excluded - ng):
+            audit.error("consistency",
+                        f"excluded_quarantined 含 {len(excluded - ng)} 个不在 not_generated 内的接口",
+                        file=rel)
+        if excluded and (excluded & covered_ids):
+            audit.error("consistency",
+                        f"excluded_quarantined 与 covered_api_ids 存在 "
+                        f"{len(excluded & covered_ids)} 个交集", file=rel)
 
 
 def check_report_consistency(reports: list[Path], base: Path, audit: Audit) -> dict:

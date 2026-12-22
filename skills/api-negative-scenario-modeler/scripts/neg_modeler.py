@@ -195,7 +195,7 @@ def _inject_exception_neg_rules(intf: dict, limit: int = 3) -> list[dict]:
             "rule": rule_code,
             "description": f"GlobalExceptionHandler 映射：{short} → HTTP {status}",
             "expected_status": status,
-            "evidence_kind": "plan→execution",
+            "evidence_kind": "inference",
             "exception_fqcn": fqcn,
             "advice_method": em.get("advice_method", ""),
             "auto_injected": True,
@@ -1105,12 +1105,97 @@ def _build_interface_regression_scenario(intf: dict, call_edges: list[dict], reg
     }
 
 
+_MAP_KEY_NUMERIC_RE = re.compile(
+    r"(?:amount|price|total|fee|cost|balance|money|paymentamount|version|page|size|limit|"
+    r"count|num|quantity|qty|age|stock|offset|delayms|timeoutms|durationms|timeout|"
+    r"seconds|millis)$", re.I)
+_MAP_KEY_ARRAY_NAMES = ("items", "list", "events", "orders", "records", "rows", "tags", "ids", "users")
+_MAP_KEY_OBJECT_NAMES = ("customer", "address", "payment", "metadata", "config", "payload",
+                         "extra", "params", "filter", "data", "options")
+# 已知语义键的合法默认值：避免占位串触发服务端枚举/日期解析异常（被兜底成 500）。
+_MAP_KEY_SCALAR_TEMPLATES = {
+    "channel": "ALIPAY",
+    "currency": "CNY",
+    "occurredat": "2026-12-21T10:00:00+08:00",
+}
+# 嵌套对象/数组的最小合法模板：避免空对象/空数组导致嵌套字段为 null 触发 NPE。
+_MAP_KEY_OBJECT_TEMPLATES = {
+    "customer": {
+        "name": "test customer",
+        "phone": "13800138000",
+        "address": {"province": "广东省", "city": "深圳市", "zip": "518000"},
+    },
+    "address": {"province": "广东省", "city": "深圳市", "zip": "518000"},
+    "payment": {"method": "WALLET"},
+}
+_MAP_KEY_ARRAY_TEMPLATES = {
+    # 兼容两类常见批量项契约：{sku,quantity,unitPrice}（订单明细）与 {name,quantity,price}（批量创建）
+    "items": [{"name": "test item", "sku": "SKU-001", "quantity": 1, "unitPrice": 1, "price": 1}],
+}
+
+
+def _clone_placeholder(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _clone_placeholder(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clone_placeholder(v) for v in value]
+    return value
+
+
+def _map_key_placeholder(name: str) -> Any:
+    """Map<String,Object> 请求体键的占位值（与 modeler._map_body_placeholder 同口径）。
+
+    服务端常对 Map body 字段强转（(Number) get("version") / (List) get("items") /
+    (Map) get("customer")），统一给字符串会 ClassCastException 兜底 500。
+    """
+    low = (name or "").lower()
+    if low in _MAP_KEY_SCALAR_TEMPLATES:
+        return _MAP_KEY_SCALAR_TEMPLATES[low]
+    if low in _MAP_KEY_OBJECT_TEMPLATES:
+        return _clone_placeholder(_MAP_KEY_OBJECT_TEMPLATES[low])
+    if low in _MAP_KEY_ARRAY_TEMPLATES:
+        return _clone_placeholder(_MAP_KEY_ARRAY_TEMPLATES[low])
+    if low.endswith("id") or low.endswith("key"):
+        return "test${rand4}"
+    if low.endswith(("url", "link", "website", "callback")):
+        return "https://example.com/${rand4}"
+    if low.endswith("email"):
+        return "test${rand4}@example.com"
+    if low.endswith(("phone", "mobile", "tel")):
+        return "13800138000"
+    if _MAP_KEY_NUMERIC_RE.search(low):
+        return 1
+    if low.endswith("ids") or low in _MAP_KEY_ARRAY_NAMES:
+        return []
+    if low in _MAP_KEY_OBJECT_NAMES:
+        return {}
+    return "test${rand4}"
+
+
 def _build_target_request(intf: dict) -> dict:
     """P0-2: 为回归 target 步骤构建最小合法请求（body/query），避免空请求触发 500。"""
     method = (intf.get("method") or "GET").upper()
     req: dict = {}
-    body_fields = intf.get("request", {}).get("body_fields") or []
-    if method in ("POST", "PUT", "PATCH") and body_fields:
+    request = intf.get("request", {}) or {}
+    body_fields = request.get("body_fields") or []
+    body_type = (request.get("body_type") or "").strip()
+    has_declared_body = body_type and body_type not in ("void", "Void")
+    consumes = [str(c).lower() for c in (request.get("consumes") or [])]
+
+    def _pick_content_type() -> str:
+        # 请求带 Content-Type 才能匹配 @PostMapping(consumes=...)：即使无 @RequestBody
+        # （如仅 @RequestParam 的 POST），缺媒体类型也会被 Spring 以 415 拒绝。
+        if any("multipart/form-data" in c for c in consumes):
+            return "multipart/form-data"
+        if any("application/x-www-form-urlencoded" in c for c in consumes):
+            return "application/x-www-form-urlencoded"
+        if any("xml" in c for c in consumes):
+            return "application/xml"
+        if any("text/plain" in c for c in consumes):
+            return "text/plain"
+        return "application/json"
+
+    if method in ("POST", "PUT", "PATCH") and (body_fields or has_declared_body):
         body: dict = {}
         for bf in body_fields:
             if not isinstance(bf, dict) or bf.get("ignored"):
@@ -1119,30 +1204,42 @@ def _build_target_request(intf: dict) -> dict:
             ftype = (bf.get("type") or "string").lower()
             if not fname or fname in ("id", "serialVersionUID"):
                 continue
+            if bf.get("source") == "map_body_key":
+                body[fname] = _map_key_placeholder(fname)
+                continue
             if ftype in ("integer", "int", "long", "number"):
                 body[fname] = 1
             elif ftype in ("boolean", "bool"):
-                body[fname] = True
+                body[fname] = False
             elif ftype in ("array", "list"):
                 body[fname] = []
             else:
                 body[fname] = "test${rand4}"
-        if body:
-            req["headers"] = {"Content-Type": "application/json"}
-            req["body"] = body
+        # body_type 存在但无 DTO 字段（@RequestBody Map）：仍要带 JSON body + Content-Type，
+        # 否则 consumes=application/json 的接口会因缺请求体/媒体类型被 Spring 兜底 500。
+        if not body:
+            body = {"name": "test${rand4}", "description": "test"}
+        req["body"] = body
+    if method in ("POST", "PUT", "PATCH"):
+        req["headers"] = {"Content-Type": _pick_content_type()}
     query_params = intf.get("request", {}).get("query_params") or []
     if query_params:
         query: dict = {}
         for qp in query_params:
             qname = qp.get("name", "") if isinstance(qp, dict) else str(qp)
             qtype = (qp.get("type") or "string").lower() if isinstance(qp, dict) else "string"
+            qrequired = bool(qp.get("required", False)) if isinstance(qp, dict) else False
             if not qname:
+                continue
+            # 可选 query 参数交给服务端默认值：为 status/businessFail 等可选参数塞占位值
+            # 会触发 40001 业务校验或切到故障分支（测试构造副作用，不是接口缺陷）。
+            if not qrequired:
                 continue
             # P0-2: 按参数类型给合法值，避免把 "testxxxx" 传给 int 参数导致 500
             if qtype in ("integer", "int", "long", "number"):
                 query[qname] = 1
             elif qtype in ("boolean", "bool"):
-                query[qname] = True
+                query[qname] = False
             elif qtype in ("object", "map"):
                 # P0-2: 分页等对象参数（如 Pageable 的 page/size）实际是数值
                 query[qname] = 1
@@ -1162,6 +1259,8 @@ def _build_target_request(intf: dict) -> dict:
             mp_body[fname] = "test.txt"
         if mp_body:
             req["body"] = mp_body
+            # 文件上传必须声明 multipart/form-data，否则 runner 按 JSON 发送会被拒绝
+            req.setdefault("headers", {})["Content-Type"] = "multipart/form-data"
     return req
 
 

@@ -722,8 +722,11 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
         if sr["status"] in ("failed", "failed_inference_assertion"):
             # N1 失败治理：按失败分类分桶。仅 product_defect（real_bug）计入缺陷，
             # 其余（环境/脚本/未知/依赖）作为观察项，不计入缺陷，避免误判。
+            # 推断型步骤（evidence_kind=inference）的失败只作推断告警，不计缺陷——
+            # 否则 summary.defects 与最终降级结论自相矛盾。
             _cat = (sr.get("failure_classification") or {}).get("category")
-            if _cat in DEFECT_CATEGORIES:
+            _is_inference_step = step.get("evidence_kind") == "inference"
+            if _cat in DEFECT_CATEGORIES and not _is_inference_step:
                 execution_report["summary"]["defects"] = \
                     execution_report["summary"].get("defects", 0) + 1
             else:
@@ -734,7 +737,7 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
                 execution_report["summary"].get("defects", 0)
             # 推断型步骤（evidence_kind=inference）失败只记录不判定：其断言基于
             # 源码/经验推断，失败多为测试脆弱而非被测服务缺陷。
-            if step.get("evidence_kind") == "inference":
+            if _is_inference_step:
                 execution_report["summary"]["inference_warnings"] = \
                     execution_report["summary"].get("inference_warnings", 0) + 1
             step_on_failure = step.get("on_failure", on_failure)
@@ -906,6 +909,18 @@ def run_scenario(scenario: dict, base_url: str, output_dir: str,
     if (execution_report["final_status"] in ("passed", "passed_with_skips")
             and not _verified_steps and (_weak_steps or _not_verified_steps)):
         execution_report["final_status"] = "not_verified"
+
+    # Z1 收口（端到端隐形假绿修复）：场景内只要存在「声明了 db_asserts 但数据侧
+    # 取证不可用」的步骤（如 runner 未配置 DB 连接），场景结论不得停留在
+    # passed / passed_with_skips —— 否则 DB 断言整段静默跳过仍会显示场景通过。
+    _db_unavailable_steps = [
+        s for s in execution_report["steps"]
+        if (s.get("data_evidence") or {}).get("unavailable")
+    ]
+    if _db_unavailable_steps:
+        execution_report["summary"]["data_evidence_unavailable"] = len(_db_unavailable_steps)
+        if execution_report["final_status"] in ("passed", "passed_with_skips"):
+            execution_report["final_status"] = "not_verified"
 
     # R1：清洗失败影响结论。默认把「通过类」结论改判 cleanup_failed（退出码非 0），
     # 但不掩盖已有的业务缺陷/失败结论；显式逃生口只降级为 advisory。
@@ -1623,7 +1638,12 @@ def main() -> int:
                        if s.get("status") in ("failed", "failed_inference_assertion"))
     # 成功率分母 = 真实执行且有结论的 step（passed/failed/SELF_HEALED），排除 error/blocked/not_run/skipped
     evaluated_steps = passed_steps + failed_steps
-    passed_scenarios = sum(1 for r in all_reports if r.get("final_status") in ("passed", "passed_with_skips"))
+    # P3 口径收口：passed_scenarios 只统计真正 passed 的场景；passed_with_skips
+    # 是「有观察项但未发现缺陷」的降级结论，单独记 passed_with_skips_scenarios，
+    # 不再混入通过率分子（此前真 passed 与降级观察场景被合并报成同一个数）。
+    passed_scenarios = sum(1 for r in all_reports if r.get("final_status") == "passed")
+    passed_with_skips_scenarios = sum(
+        1 for r in all_reports if r.get("final_status") == "passed_with_skips")
     defect_scenarios = sum(1 for r in all_reports if r.get("final_status") == "defect_found")
     failed_scenarios = sum(1 for r in all_reports
                            if r.get("final_status") not in
@@ -1631,23 +1651,26 @@ def main() -> int:
     # N16：执行成功但零有效断言 → 回执 not_verified（既非通过也非失败）
     not_verified_scenarios = sum(1 for r in all_reports
                                  if r.get("final_status") == "not_verified")
-    # N1：观察项场景（仅有非缺陷失败，最终 passed_with_skips）单独统计，与真缺陷区分
-    observed_scenarios = sum(
-        1 for r in all_reports
-        if (r.get("summary") or {}).get("observations", 0) > 0
-        and (r.get("summary") or {}).get("defects", 0) == 0
-    )
+    # N1：观察项场景与最终降级状态对齐（此前按 summary.observations 估算，
+    # 会出现 observed_scenarios 与 passed_with_skips 场景数不一致）。
+    observed_scenarios = passed_with_skips_scenarios
     # R1：清洗失败（阻断级）场景单独统计，避免被编排层「仅质量告警」降级吞掉
     cleanup_failed_scenarios = sum(
         1 for r in all_reports
         if (r.get("summary") or {}).get("cleanup_blocking"))
-    # N1：缺陷 step 与观察 step 计数（供覆盖率/复盘消费）
+    # N1：缺陷 step 与观察 step 计数（推断型步骤失败只算观察，与场景 summary 分桶一致）
+    def _is_defect_step(s: dict) -> bool:
+        if s.get("status") not in ("failed", "failed_inference_assertion"):
+            return False
+        if s.get("evidence_kind") == "inference":
+            return False
+        return (s.get("failure_classification") or {}).get("category") in DEFECT_CATEGORIES
+
     defect_steps = sum(1 for r in all_reports for s in r.get("steps", [])
-                       if s.get("status") in ("failed", "failed_inference_assertion")
-                       and (s.get("failure_classification") or {}).get("category") in DEFECT_CATEGORIES)
+                       if _is_defect_step(s))
     observation_steps = sum(1 for r in all_reports for s in r.get("steps", [])
                             if s.get("status") in ("failed", "failed_inference_assertion")
-                            and (s.get("failure_classification") or {}).get("category") not in DEFECT_CATEGORIES)
+                            and not _is_defect_step(s))
 
     # 默认开启 + 失败无感（方案原则 2）：predict / evolution 任何异常降级为空报告，
     # 绝不因辅助能力失败影响主报告与退出码。
@@ -1705,10 +1728,14 @@ def main() -> int:
         "config_fingerprint": config_fingerprint,
         "total_scenarios": len(all_reports),
         "passed_scenarios": passed_scenarios,
+        "passed_with_skips_scenarios": passed_with_skips_scenarios,
         "defect_scenarios": defect_scenarios,
         "failed_scenarios": failed_scenarios,
         "not_verified_scenarios": not_verified_scenarios,
         "observed_scenarios": observed_scenarios,
+        "data_evidence_unavailable_scenarios": sum(
+            1 for r in all_reports
+            if (r.get("summary") or {}).get("data_evidence_unavailable")),
         "cleanup_failed_scenarios": cleanup_failed_scenarios,
         "scenario_pass_rate": round(passed_scenarios / max(len(all_reports), 1), 4),
         "total_steps": total_steps,
@@ -2009,6 +2036,10 @@ def main() -> int:
     passed_apis -= failed_apis
     unverified_apis -= failed_apis
     unverified_apis -= passed_apis
+    # 隔离清单只保留 registry 命名空间内的接口：否则历史/外部前缀混入会让
+    # excluded 数量大于 registry，分区计数对不上。
+    if registry_prefixes:
+        excluded_quarantined = [p for p in excluded_quarantined if p in registry_prefixes]
 
     # N28：增量覆盖率（相对基线 diff）。分母 = registry 中基线未覆盖的接口数，
     # 分子 = 本轮新增覆盖接口数，呼应"变更回归优先"，不改全量覆盖率口径。
@@ -2076,11 +2107,13 @@ def main() -> int:
         "generated_coverage": {
             "covered_apis": len(covered_apis),
             "coverage_rate": round(len(covered_apis) / max(total_in_registry, 1), 4),
+            "covered_api_ids": sorted(covered_apis),
             "definition": "有 step 引用且归一化前缀命中 registry 即计入（不要求断言通过）",
         },
         "passed_coverage": {
             "passed_apis": len(passed_apis),
             "coverage_rate": round(len(passed_apis) / max(total_in_registry, 1), 4),
+            "covered_api_ids": sorted(passed_apis),
             "definition": "该接口所有通过 step 均为 verified 断言（弱断言/零有效断言不计入）",
         },
         # N29：执行成功但只有弱断言（status_code）或无断言的接口，单独记账
@@ -2091,6 +2124,9 @@ def main() -> int:
             "definition": "step 执行成功但 verification_status 为 weak/not_verified，"
                           "不计入 passed_coverage",
         },
+        # 失败接口显式清单（covered 且存在失败 step），供审计复核三态分区
+        "failed_apis": len(failed_apis),
+        "failed_api_ids": sorted(failed_apis),
         # B1：显式未覆盖端点清单（registry − passed，即未生成 + 生成但失败）
         "uncovered_api_ids": uncovered_api_ids,
         "uncovered_count": len(uncovered_api_ids),
@@ -2116,6 +2152,11 @@ def main() -> int:
                                    "的 not_verified 记入 unverified_coverage，不计入 passed_coverage）",
             "uncovered": "uncovered_api_ids = registry − passed（= 未生成 ∪ 生成但失败）；"
                          "uncovered_reason 中 not_generated 与 generated_but_failed 互斥且构成全集",
+            "partition": "covered + not_generated == total 且二者互斥；excluded_quarantined ⊆ not_generated；"
+                         "uncovered_api_ids 是 registry − passed，与 covered 存在重叠（重叠部分即 failed_apis），"
+                         "不能与 covered、excluded 直接相加",
+            "status_sets": "failed_api_ids / passed_coverage.covered_api_ids / "
+                           "unverified_coverage.covered_api_ids 三者互斥且构成 covered_api_ids",
         },
         "incremental": incremental,
     }
