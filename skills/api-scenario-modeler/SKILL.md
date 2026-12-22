@@ -134,7 +134,7 @@ DB 写操作后自动追加 db_asserts（INSERT→exists, UPDATE→eq, DELETE→
 - `modeling_notes.md`（Mermaid 拓扑图 + evidence 分布 + 质量红线自检摘要）
 - `coverage_gap_report.md`（未覆盖接口/表/边）
 - `clarifications.md`（所有 inference/missing/conflicting/assumptions 集中列出）
-- `quality_redlines.json`（7 类质量红线可执行自检；默认严格，命中一票否决项返回 3；`--no-strict-redlines` 降级只出报告）
+- `quality_redlines.json`（7 类质量红线可执行自检；§1 用 `jsonschema` 对 `scenario_yaml.schema.json` 前置校验，失败属一票否决；§6 检查非幂等回滚/外部依赖前置检查/timeout_ms；默认严格，命中一票否决项返回 3；`--no-strict-redlines` 降级只出报告）
 - `flow_data_constraints.json`（造数语义违规：枚举/状态前置被拒，唯一列弱证据需 data_precheck）
 
 **场景定位（第 10.5 节）**：人工确认 `flow_chains.yaml`（`scenarios/flow`）= 业务验收主路径；
@@ -143,6 +143,13 @@ DB 写操作后自动追加 db_asserts（INSERT→exists, UPDATE→eq, DELETE→
 下单支付/退款审核、取消、优惠券领取下单、地址 CRUD、注册登录登出、商品生命周期），
 经 `--flow-chains project/flow_chains.yaml` 发布；仓库已不依赖临时目录里的链。
 R12 自检放在 flow 阶段之后，`business_acceptance.ready` 才能识别已发布链。
+
+**自动业务链（补充覆盖，默认开启）**：按 ODG `resource_nodes` 中 `evidence_kind=ddl`
+的资源族，把同表 producer（如 orders 的 下单/支付/取消/退款）编进同一多步骤场景，
+产出到 `scenarios/auto_chain/`，tags 含 `auto_business_chain`/`supplementary`。
+跨步骤变量绑定来自 `registry.param_flows`（heuristic，仅用于绑定，不声明业务语义）；
+只取 1 个 GET 详情消费者置链尾。`--no-auto-chain` 关闭。此产物定位为补充覆盖，
+不冒充人工业务验收链（后者仍以 `scenarios/flow` 为主路径）。
 
 ## 推导规则清单
 
@@ -164,7 +171,8 @@ R12 自检放在 flow 阶段之后，`business_acceptance.ready` 才能识别已
 | R14 | Evidence Contract 继承 | ✅ 本 Skill |
 | R15 | 隐式约束修正删除后 DB 断言（逻辑删除表应为「行仍在、标记置位」，默认开启，`--no-implicit-rules` 关闭） | ✅ 本 Skill |
 | R16 | 造数语义校验：枚举合法性/状态前置违规值不绑定 fixed，唯一列采样值标 `requires_precheck`；配置 `flow_db.yaml: state_constraints` | ✅ 本 Skill |
-| R17 | 质量红线可执行自检（`quality-red-lines.md` 7 类清单 + 一票否决项）；默认严格阻断，`--no-strict-redlines` 降级；P0 无 DB 写证据场景降 P1 | ✅ 本 Skill |
+| R17 | 质量红线可执行自检（`quality-red-lines.md` 7 类清单 + 一票否决项）；§1 schema 前置校验（jsonschema）、§6 鲁棒性三项；默认严格阻断，`--no-strict-redlines` 降级；P0 无 DB 写证据场景降 P1 | ✅ 本 Skill |
+| R18 | 自动业务链：按 ODG DDL 资源族把同表 producer 编成多步骤场景（`scenarios/auto_chain/`），补充覆盖，非业务验收；`--no-auto-chain` 关闭 | ✅ 本 Skill |
 
 ## 模块索引
 

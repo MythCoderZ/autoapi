@@ -4,7 +4,7 @@ modeler 完成场景建模后，在产出前必须按下列清单自检。任何
 
 ## 1. 契约合规（JSON Schema 校验）
 
-- [ ] scenario yaml 通过 `schemas/scenario_yaml.schema.json` 严格校验
+- [x] scenario yaml 通过 `schemas/scenario_yaml.schema.json` 严格校验 —— modeler 产出前由 `quality_redlines.py` 用 `jsonschema` 前置执行，失败记 `schema_validation_failed` 一票否决（runner 侧仍二次校验）
 - [ ] 所有 variables 名称符合 `^[a-zA-Z_][a-zA-Z0-9_]*$`
 - [ ] 所有 ${var} 引用都有对应的 extract 或 variables 定义
 - [ ] path 中无残留 `{param}` 占位符（应替换为 `${var}`）
@@ -42,10 +42,16 @@ modeler 完成场景建模后，在产出前必须按下列清单自检。任何
 
 ## 6. 执行鲁棒性
 
-- [ ] 非幂等操作（POST/PUT/DELETE）在 teardown 中可回滚
-- [ ] 外部依赖（其他服务 / 文件系统 / MQ）在 setup 中有前置检查
-- [ ] 场景最大步骤数 ≤ 50（超过建议拆分）
-- [ ] 每个 step 有合理的 timeout_ms（默认 30000ms）
+- [x] 非幂等操作（POST/PUT/DELETE）在 teardown 中可回滚 —— `non_idempotent_no_rollback`（warning；仅 registry 证有 DB 写证据的业务步骤，prep 不算；无回滚记 warning）
+- [x] 外部依赖（其他服务 / 文件系统 / MQ）在 setup 中有前置检查 —— `external_dependency_no_precheck`（warning；依据接口 `remote_calls`）
+- [x] 场景最大步骤数 ≤ 50（超过建议拆分）—— `too_many_steps`
+- [x] 每个 step 有合理的 timeout_ms —— `timeout_ms_unreasonable`（warning；未声明走 schema 默认 30000ms 不告警，仅显式声明且超出 [1000, 300000] 才报）
+
+> 自检实现见 `scripts/quality_redlines.py`。§1 契约校验中的 JSON Schema 校验已在
+> modeler 产出前用 `jsonschema`（与 runner 同一份 schema）前置执行，失败记
+> `schema_validation_failed` 一票否决；原「path 残留 {param}」检查已排除 `${var}`
+> 合法引用，避免误报。warning 按 registry DB 写证据能力收敛，纯读/无落库接口
+> 不要求 db_asserts/teardown。
 
 ## 7. 输出完整性
 

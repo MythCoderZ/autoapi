@@ -418,6 +418,94 @@ def generate_odg_topology_scenario(interfaces: list[dict], odg: dict, registry: 
     return scenarios
 
 
+def generate_auto_business_chains(interfaces: list[dict], odg: dict,
+                                  registry: dict) -> list[dict]:
+    """按 ODG `resource_nodes`（DDL 证据）把同表 producer 编成多步骤业务链。
+
+    与 `generate_odg_topology_scenario` 的区别：
+      - 拓扑策略按 entity 分组（address_crud / pay_crud 各自独立）；
+      - 本函数按「同一张 DB 表的写入者」聚合，把 下单→支付→退款→查单
+        编进**同一场景**，用 param_flows 做跨步骤变量传递。
+
+    证据纪律：只用 `evidence_kind=ddl` 的资源族；param_flows 里的
+    heuristic 边仅用于变量绑定（`_inject_context_refs`），不用于声明
+    业务语义。产出定位为「补充覆盖·自动业务链」，不冒充人工业务验收链。
+    """
+    intf_by_id = {i["id"]: i for i in interfaces}
+    topo_index = {iid: idx for idx, iid in enumerate(odg.get("topological_order") or [])}
+    scenarios: list[dict] = []
+
+    for rn in (odg.get("resource_nodes") or []):
+        if not isinstance(rn, dict) or str(rn.get("evidence_kind") or "") != "ddl":
+            continue
+        table = str(rn.get("table_name") or "")
+        producers = sorted(set(rn.get("produced_by") or []))
+        consumers = sorted(set(rn.get("consumed_by") or []))
+        # 只保留在 target_interfaces 内的接口
+        producers = [p for p in producers if p in intf_by_id]
+        consumers = [c for c in consumers if c in intf_by_id]
+        if len(producers) < 2:
+            continue
+        # 业务语义排序：拓扑序 + 生命周期阶段。
+        # ODG 拓扑序对同表 producer 不保证业务先后（cancel 可能排在 pay 前），
+        # 用路径后缀关键词做阶段加权（DDL 证据之上的语义增强，不引入新证据）。
+        def _lifecycle_rank(iid: str) -> tuple[int, int]:
+            intf = intf_by_id[iid]
+            path = str(intf.get("full_path") or "").lower()
+            method = str(intf.get("method") or "").upper()
+            has_path_param = bool(re.search(r"\{[^}]+\}", path))
+            if method == "GET":
+                return (5, topo_index.get(iid, 10**6))  # 消费者（查单）置末
+            if method == "POST" and not has_path_param:
+                stage = 0          # 创建（POST /api/orders、POST /api/refunds）
+            elif any(k in path for k in ("/pay", "/payment", "/confirm")):
+                stage = 1          # 支付/确认
+            elif any(k in path for k in ("/cancel", "/refund", "/revoke")):
+                stage = 2          # 取消/退款（带动作后缀）
+            elif method in ("PUT", "PATCH"):
+                stage = 1          # 状态更新
+            elif method == "DELETE":
+                stage = 3
+            else:
+                stage = 4
+            return (stage, topo_index.get(iid, 10**6))
+        # 取 1 个 GET 详情消费者（若有）置于链尾，让 param_flows 的 →GET 边生效
+        tail_gets = [c for c in consumers
+                     if str(intf_by_id[c].get("method") or "").upper() == "GET"
+                     and re.search(r"\{[^}]+\}", str(intf_by_id[c].get("full_path") or ""))]
+        chain_ids = producers + (tail_gets[:1] if tail_gets else [])
+        chain_ids.sort(key=_lifecycle_rank)
+        # 复制接口并注入序号：同一 controller+method（如 ordercontroller_post 同时是
+        # 下单/支付/取消）在原生成器里会产生重名 step，导致 context/depends_on 歧义。
+        chain_intfs = []
+        for seq, iid in enumerate(chain_ids, 1):
+            clone = dict(intf_by_id[iid])
+            clone["controller"] = f"{clone.get('controller', 'api')}_s{seq}"
+            chain_intfs.append(clone)
+        entity_clean = re.sub(r"[^a-zA-Z0-9_]", "_", table)
+        sc = _build_scenario_yaml(
+            scenario_id=f"scenario_auto_chain_{entity_clean}",
+            description=(f"{table} 自动业务链（{len(chain_intfs)} 步，DDL 证据 producer）"
+                         " — 补充覆盖，非人工业务验收"),
+            priority="P1",
+            tags=["auto_business_chain", "supplementary", "ddl_evidence", entity_clean],
+            interfaces=chain_intfs,
+            registry=registry,
+            odg=odg,
+        )
+        sc["on_failure"] = "continue"
+        sc["evidence_kind"] = "inference"
+        sc["chain_source"] = {
+            "resource_table": table,
+            "evidence_kind": "ddl",
+            "producers": producers,
+            "tail_consumer": tail_gets[0] if tail_gets else "",
+            "note": "producer/consumer 归属来自 ODG DDL 证据；跨步骤变量绑定来自 registry.param_flows（heuristic，仅绑定）",
+        }
+        scenarios.append(sc)
+    return scenarios
+
+
 def _inject_context_refs(steps: list[dict], interfaces: list[dict], registry: dict) -> dict:
     """Producer-Consumer Context 注入：param_flows → step 变量引用。
 
@@ -2645,6 +2733,11 @@ def main() -> int:
                     help="4.4: 启用 SAINT LLM agent 语义增强（未配置 SAINT_LLM_ENDPOINT 时跳过）")
     ap.add_argument("--llm-endpoint", default=None, help="SAINT OpenAI 兼容 endpoint（覆盖环境变量）")
     ap.add_argument("--llm-model", default=None, help="SAINT 模型名（覆盖环境变量）")
+    # 自动业务链（DDL 证据 producer 编多步骤链，默认开启；--no-auto-chain 关闭）
+    ap.add_argument("--auto-chain", dest="auto_chain", action="store_true", default=True,
+                    help="按 ODG DDL 资源族自动编多步骤业务链（默认开启，补充覆盖）")
+    ap.add_argument("--no-auto-chain", dest="auto_chain", action="store_false",
+                    help="关闭自动业务链场景生成")
     # flow 附加阶段（默认开启，只新增独立产物；--no-flow 关闭）
     ap.add_argument("--flow", dest="flow", action="store_true", default=True,
                     help="启用业务流程链附加阶段（默认开启）")
@@ -2725,6 +2818,7 @@ def main() -> int:
     main_dir = out_dir / "scenarios" / "main"
     pairwise_dir = out_dir / "scenarios" / "pairwise"
     functional_dir = out_dir / "scenarios" / "functional"
+    auto_chain_dir = out_dir / "scenarios" / "auto_chain"
 
     log.info("加载 enriched_registry.json")
     registry = _load_json(args.registry)
@@ -2821,6 +2915,17 @@ def main() -> int:
         written.append(fp)
     generated_scenarios.extend(pairwise)
     log.info("  ✓ %d 个 pairwise 场景", len(pairwise))
+
+    # 自动业务链：按 ODG DDL 资源族把同表 producer 编成多步骤链（补充覆盖）
+    if getattr(args, "auto_chain", True):
+        auto_chains = generate_auto_business_chains(target_interfaces, odg, registry)
+        for sc in auto_chains:
+            auto_chain_dir.mkdir(parents=True, exist_ok=True)
+            fp = auto_chain_dir / f"{sc['scenario_id']}.yaml"
+            _save_yaml(str(fp), sc)
+            written.append(fp)
+        generated_scenarios.extend(auto_chains)
+        log.info("  ✓ %d 个自动业务链场景（DDL 证据，补充覆盖）", len(auto_chains))
 
     # P1-9: path_inference 级幻影表只进 clarifications，不生成 DB 断言
     phantom: list[tuple[str, str]] = []

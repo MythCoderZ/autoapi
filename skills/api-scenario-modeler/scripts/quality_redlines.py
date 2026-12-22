@@ -7,7 +7,9 @@
   - 明确两张定位：人工确认 `flow_chains.yaml`（scenarios/flow）= 业务验收主路径，
     自动 ODG/CRUD/pairwise 场景 = 补充覆盖，不得冒充业务验收。
 
-自检只读，不改动场景；schema 严格校验仍由 runner 侧 validate_scenario_schema 负责。
+自检只读，不改动场景。schema 严格校验（§1）在本模块前置执行，与 runner 侧
+validate_scenario_schema 使用同一份 schema 文件与同一套校验库（jsonschema），
+确保「Schema 校验失败绝对不能交给 runner」在产出前就 fail closed。
 """
 from __future__ import annotations
 
@@ -22,17 +24,68 @@ _SECRET_KEY_RE = re.compile(
     re.I,
 )
 _DESTRUCTIVE_RE = re.compile(r"\b(DROP\s+TABLE|TRUNCATE\s+TABLE|DROP\s+DATABASE)\b", re.I)
+# 真实残留占位符：排除 ${var}（前面是 $ 的是合法变量引用，不是残留）
+_PLACEHOLDER_RE = re.compile(r"(?<!\$)\{[A-Za-z_][A-Za-z0-9_]*\}")
 _PRIORITIES = {"P0", "P1", "P2", "P3"}
 _ON_FAILURE = {"abort", "continue"}
 _BUILTIN_VARS = {"timestamp", "uuid", "rand4", "i"}
 # 一票否决项（quality-red-lines.md 文末）：这些必须修复后才允许发布
 VETO_CODES = {
-    "variable_ref_broken", "p0_no_db_assert", "db_assert_bad_table",
-    "depends_on_missing", "invalid_priority", "invalid_on_failure",
-    "invalid_variable_name", "destructive_operation", "plaintext_credential",
+    "schema_validation_failed", "variable_ref_broken", "p0_no_db_assert",
+    "db_assert_bad_table", "depends_on_missing", "invalid_priority",
+    "invalid_on_failure", "invalid_variable_name", "destructive_operation",
+    "plaintext_credential",
 }
 _COVERAGE_RATIO_MIN = 0.70
 _MAX_STEPS = 50
+# §6 鲁棒性：step 未声明 timeout_ms 时 schema 默认 30000ms，属合规；
+# 只有显式声明且超出合理区间才告警，避免对每个 step 制造噪声。
+_TIMEOUT_MIN_MS = 1000
+_TIMEOUT_MAX_MS = 300000
+# 需 teardown 回滚的写操作（DB 写证据由 registry 提供，不只看 HTTP method）
+_DB_WRITE_OPS = {"CREATE", "INSERT", "UPDATE", "DELETE", "WRITE"}
+
+
+def _schema_validator() -> tuple[object | None, str]:
+    """加载与 runner 同一份 scenario schema 的 Draft7Validator。
+
+    返回 (validator, err)：jsonschema 不可用/schema 缺失时 validator=None，
+    err 说明原因（此时 schema 校验降级为 warning，不误杀老环境）。
+    """
+    try:
+        import jsonschema
+        from jsonschema import Draft7Validator
+    except ImportError as exc:
+        return None, f"jsonschema 不可用: {exc}"
+    schema_path = Path(__file__).resolve().parents[1] / "schemas" / "scenario_yaml.schema.json"
+    if not schema_path.is_file():
+        return None, f"schema 文件缺失: {schema_path}"
+    try:
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        Draft7Validator.check_schema(schema)
+        return Draft7Validator(schema), ""
+    except Exception as exc:  # schema 本身损坏 → 不静默跳过
+        return None, f"schema 损坏: {exc}"
+
+
+def _db_write_api_ids(registry: dict) -> set[str]:
+    """registry 中带 DB 写证据的接口 id（用于收敛写操作告警）。"""
+    out: set[str] = set()
+    for intf in (registry or {}).get("interfaces") or []:
+        ops = [str(t.get("operation") or "").upper()
+               for t in ((intf.get("db") or {}).get("tables_touched") or [])
+               if isinstance(t, dict)]
+        if any(op in _DB_WRITE_OPS for op in ops):
+            out.add(str(intf.get("id") or ""))
+            out.add(f"{str(intf.get('method') or '').upper()} {intf.get('full_path') or ''}")
+    return out
+
+
+def _is_prep_step(st: dict) -> bool:
+    """准备/清理步骤（如 prep_register）不算业务写证据，避免全场景误报。"""
+    tags = {str(t) for t in (st.get("tags") or [])}
+    name = str(st.get("name") or "")
+    return bool(tags & {"prep", "teardown", "cleanup"}) or name.startswith(("prep_", "cleanup_"))
 
 
 def _finding(category: str, code: str, severity: str,
@@ -92,15 +145,33 @@ def _odg_node_ids(odg: dict) -> set[str]:
     return ids
 
 
-def check_scenario(sc: dict, registry: dict, odg: dict) -> list[dict]:
-    """单场景 1~6 类自检（第 7 类输出完整性在 run_quality_redlines 里做批次级检查）。"""
+def check_scenario(sc: dict, registry: dict, odg: dict,
+                   validator: object | None = None,
+                   schema_err: str = "",
+                   db_write_ids: set[str] | None = None) -> list[dict]:
+    """单场景 1~6 类自检（第 7 类输出完整性在 run_quality_redlines 里做批次级检查）。
+
+    validator/schema_err 由批次级入口一次性构造注入；db_write_ids 为 registry
+    中有 DB 写证据的接口集合，用于区分「真写操作」与「HTTP 方法碰巧是 POST」。
+    """
     sid = str(sc.get("scenario_id") or "")
     steps = _steps(sc)
     findings: list[dict] = []
     add = lambda cat, code, sev, step="", detail="": findings.append(  # noqa: E731
         _finding(cat, code, sev, sid, step, detail))
 
-    # 1. 契约合规
+    # 1. 契约合规 —— §1 首条：JSON Schema 严格校验失败绝不交给 runner（一票否决）
+    if validator is not None:
+        errors = sorted(validator.iter_errors(sc), key=lambda e: list(e.path))
+        if errors:
+            brief = "; ".join(
+                f"{'.'.join(str(p) for p in e.path) or '$'}: {e.message[:120]}"
+                for e in errors[:5])
+            add("1-contract", "schema_validation_failed", "error", "",
+                f"schema 校验失败 {len(errors)} 处（禁止交给 runner）: {brief}")
+    elif schema_err:
+        add("1-contract", "schema_validator_unavailable", "warning", "",
+            f"schema 校验不可用，本场景未做 schema 前置校验: {schema_err}")
     if sc.get("priority") not in _PRIORITIES:
         add("1-contract", "invalid_priority", "error",
             detail=f"priority={sc.get('priority')!r} 不在 P0/P1/P2/P3")
@@ -124,7 +195,7 @@ def check_scenario(sc: dict, registry: dict, odg: dict) -> list[dict]:
         for item in st.get("extract") or []:
             if isinstance(item, dict) and item.get("name"):
                 produced.add(str(item["name"]))
-        if re.search(r"\{[A-Za-z_][A-Za-z0-9_]*\}", str(st.get("path") or "")):
+        if _PLACEHOLDER_RE.search(str(st.get("path") or "")):
             add("1-contract", "path_placeholder_left", "warning", sname,
                 "path 残留 {param} 占位符，应替换为 ${var}")
     # 2. 依赖图合规
@@ -145,9 +216,15 @@ def check_scenario(sc: dict, registry: dict, odg: dict) -> list[dict]:
         dba = st.get("db_asserts") or []
         db_count += len(dba)
         method = str(st.get("method") or "GET").upper()
-        if method in ("POST", "PUT", "PATCH", "DELETE") and not dba:
+        api_id = str(st.get("_api_id") or st.get("api_id") or "")
+        method_path = f"{method} {st.get('path') or ''}"
+        # 仅当 registry 证明该接口确有 DB 写证据时才要求 db_asserts，
+        # 避免把纯读/转发/无落库接口（如 register-prep、auth/logout）误判为「无法验证数据落地」。
+        has_db_write = (db_write_ids is not None and not _is_prep_step(st)
+                        and (api_id in db_write_ids or method_path in db_write_ids))
+        if method in ("POST", "PUT", "PATCH", "DELETE") and not dba and has_db_write:
             add("3-assertion", "write_step_no_db_assert", "warning", sname,
-                f"{method} 业务关键 step 无 db_asserts，无法验证数据落地")
+                f"{method} 业务关键 step（registry 证有 DB 写）无 db_asserts，无法验证数据落地")
         for da in dba:
             if not isinstance(da, dict):
                 continue
@@ -193,9 +270,56 @@ def check_scenario(sc: dict, registry: dict, odg: dict) -> list[dict]:
             "场景包含 DROP TABLE / TRUNCATE 等破坏性操作")
     teardown = sc.get("teardown") or {}
     if not (teardown.get("db_cleanup_after") or (sc.get("cleanup") or {}).get("steps")):
-        add("5-security", "no_teardown_cleanup", "warning", "",
-            "teardown 无 db_cleanup_after / cleanup 步骤，测试数据可能残留")
+        # 仅当场景确有 DB 写证据时才要求清理；纯读/无落库场景不制造噪声。
+        _sc_has_db_write = any(
+            not _is_prep_step(st)
+            and str(st.get("_api_id") or st.get("api_id") or "") in (db_write_ids or set())
+            for st in steps)
+        if _sc_has_db_write:
+            add("5-security", "no_teardown_cleanup", "warning", "",
+                "场景含 DB 写操作但 teardown 无 db_cleanup_after / cleanup 步骤，测试数据可能残留")
     # 6. 执行鲁棒性
+    # 6.1 非幂等操作（有 DB 写证据的 POST/PUT/DELETE）在 teardown 中可回滚
+    teardown = sc.get("teardown") or {}
+    has_rollback = bool(teardown.get("db_cleanup_after")
+                        or (sc.get("cleanup") or {}).get("steps"))
+    write_steps = [
+        st for st in steps
+        if str(st.get("method") or "GET").upper() in ("POST", "PUT", "PATCH", "DELETE")
+        and not _is_prep_step(st)
+        and (db_write_ids is not None
+             and (str(st.get("_api_id") or st.get("api_id") or "") in db_write_ids
+                  or f"{str(st.get('method') or '').upper()} {st.get('path') or ''}" in db_write_ids))
+    ]
+    if write_steps and not has_rollback:
+        add("6-robustness", "non_idempotent_no_rollback", "warning", "",
+            f"含 {len(write_steps)} 个 DB 写操作但 teardown 无回滚（db_cleanup_after/cleanup steps）")
+    # 6.2 外部依赖（remote_calls）在 setup 中有前置检查
+    ext_calls = set()
+    for st in steps:
+        api_id = str(st.get("_api_id") or st.get("api_id") or "")
+        for intf in (registry or {}).get("interfaces") or []:
+            if str(intf.get("id") or "") == api_id:
+                for rc in (intf.get("remote_calls") or []):
+                    target = rc.get("target") or rc.get("name") or rc.get("url") or ""
+                    if target:
+                        ext_calls.add(str(target))
+                break
+    setup = sc.get("setup") or {}
+    has_precheck = bool(setup.get("steps") or setup.get("prechecks")
+                        or setup.get("health_check") or setup.get("external_checks"))
+    if ext_calls and not has_precheck:
+        add("6-robustness", "external_dependency_no_precheck", "warning", "",
+            f"涉及外部调用 {sorted(ext_calls)[:3]} 但 setup 无前置检查")
+    # 6.3 每 step 显式 timeout_ms 须合理（未声明走 schema 默认 30000ms，不告警）
+    for st in steps:
+        sname = str(st.get("name") or "")
+        if "timeout_ms" in st:
+            t = st["timeout_ms"]
+            if not isinstance(t, (int, float)) or isinstance(t, bool) \
+                    or t < _TIMEOUT_MIN_MS or t > _TIMEOUT_MAX_MS:
+                add("6-robustness", "timeout_ms_unreasonable", "warning", sname,
+                    f"timeout_ms={t!r} 不在 [{_TIMEOUT_MIN_MS}, {_TIMEOUT_MAX_MS}]")
     if len(steps) > _MAX_STEPS:
         add("6-robustness", "too_many_steps", "warning", "",
             f"场景 {len(steps)} 步 > {_MAX_STEPS}，建议拆分")
@@ -208,9 +332,13 @@ def run_quality_redlines(scenarios: list[dict], registry: dict, odg: dict,
     """批次级自检，落盘 quality_redlines.json 并返回结构化结论。"""
     out_dir = Path(out_dir)
     findings: list[dict] = []
+    validator, schema_err = _schema_validator()
+    db_write_ids = _db_write_api_ids(registry)
     for sc in scenarios or []:
         if isinstance(sc, dict):
-            findings.extend(check_scenario(sc, registry, odg))
+            findings.extend(check_scenario(sc, registry, odg, validator=validator,
+                                           schema_err=schema_err,
+                                           db_write_ids=db_write_ids))
 
     # 2 类：覆盖率 ≥ ODG 节点 × 70%
     covered = {str(st.get("_api_id") or st.get("api_id"))
@@ -270,6 +398,11 @@ def run_quality_redlines(scenarios: list[dict], registry: dict, odg: dict,
         "counts": counts,
         "coverage_ratio": round(ratio, 4),
         "coverage_redline": _COVERAGE_RATIO_MIN,
+        "schema_check": {
+            "enabled": validator is not None,
+            "error": schema_err,
+            "veto_codes": sorted(VETO_CODES),
+        },
         "scenario_roles": roles,
         "findings": findings,
     }
