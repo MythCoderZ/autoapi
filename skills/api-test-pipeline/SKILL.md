@@ -118,13 +118,13 @@ detect ──► impact ──┬──► model ──────┬──► 
 
 | 参数 | 作用 |
 |---|---|
-| `--business-state-rules <yaml>` | 声明式业务状态机反例（如「已支付订单不可取消」），转成负向 step；文件不可读 → rc=3。内置 16 条规则见 `api-negative-scenario-modeler/patterns/business_state_rules.yaml`，不传则行为完全不变 |
+| `--business-state-rules <yaml>` | 声明式业务状态机反例（如「已支付订单不可取消」），转成负向 step；文件不可读 → rc=3。格式示例见 `api-negative-scenario-modeler/patterns/business_state_rules.example.yaml`，具体规则由使用方按项目维护，不传则行为完全不变 |
 | `--strict-functional-binding` | functional 模式拒绝 Layer3（ODG 邻居推断）绑定，改为澄清项 |
 | `--pairwise-use-covertable` | pairwise 优先用 covertable 覆盖数组（需安装；未装自动回退自研实现） |
 | `--allow-observations` | 观察项场景不阻断门禁与 runner 退出码（默认两处都阻断） |
 | `--no-strict-artifacts` | 产出物门禁降级为告警（默认阻断） |
 | `--no-strict-redlines` | 模型质量红线一票否决只记报告、不阻断（默认阻断） |
-| `--flow-chains <yaml>` | 人工确认业务验收链；正式链见 `project/flow_chains.yaml`（7 条，confirmed，`scenarios/flow` 发布） |
+| `--flow-chains <yaml>` | 人工确认业务验收链（confirmed 链发布到 `scenarios/flow`）；链文件由使用方按项目提供，skills 不内置具体项目的链 |
 - 清洗失败不会被「仅质量告警」降级：聚合报告的 `cleanup_failed_scenarios` 会让编排层保持阻断。
 
 

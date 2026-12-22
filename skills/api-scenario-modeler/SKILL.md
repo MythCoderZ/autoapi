@@ -139,9 +139,8 @@ DB 写操作后自动追加 db_asserts（INSERT→exists, UPDATE→eq, DELETE→
 
 **场景定位（第 10.5 节）**：人工确认 `flow_chains.yaml`（`scenarios/flow`）= 业务验收主路径；
 自动 ODG/CRUD/pairwise 场景 = 补充覆盖，不得冒充业务验收。定位写进 `modeling_notes.md`
-与 `quality_redlines.json.scenario_roles`。正式链在 `project/flow_chains.yaml`（7 条 confirmed：
-下单支付/退款审核、取消、优惠券领取下单、地址 CRUD、注册登录登出、商品生命周期），
-经 `--flow-chains project/flow_chains.yaml` 发布；仓库已不依赖临时目录里的链。
+与 `quality_redlines.json.scenario_roles`。链文件由使用方按项目提供，经 `--flow-chains <yaml>` 发布；
+skills 不内置任何具体项目的业务验收链（靶场验证链见靶场项目自身目录）。
 R12 自检放在 flow 阶段之后，`business_acceptance.ready` 才能识别已发布链。
 
 **自动业务链（补充覆盖，默认开启）**：按 ODG `resource_nodes` 中 `evidence_kind=ddl`
@@ -150,6 +149,12 @@ R12 自检放在 flow 阶段之后，`business_acceptance.ready` 才能识别已
 跨步骤变量绑定来自 `registry.param_flows`（heuristic，仅用于绑定，不声明业务语义）；
 只取 1 个 GET 详情消费者置链尾。`--no-auto-chain` 关闭。此产物定位为补充覆盖，
 不冒充人工业务验收链（后者仍以 `scenarios/flow` 为主路径）。
+
+**证据纪律（不编造）**：① `db_asserts.where` 里的 `${var}` 仅在 step 有 `consumes_context`
+上游产出时补 `anchor`（`_attach_db_assert_anchors`），literal / `where:null` 保持 fail closed，
+不伪造锚点；② 自动链里 `param_flows` 无上游边的路径参数（如 pay/cancel 的 `${id}`）保留
+literal 默认值，并在场景的 `evidence_gaps` 显式标注，供人工确认或种子数据替换；
+③ 已注入的 `${ctx:...}` 引用内部的路径参数不会被二次替换为嵌套 ctx（非法引用）。
 
 ## 推导规则清单
 

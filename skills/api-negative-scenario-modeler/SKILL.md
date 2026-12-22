@@ -73,19 +73,17 @@ rules:
     description: "已支付订单不可取消"
     precondition: "order.status=PAID"     # 仅记录到 step description/evidence，需由 flow/种子数据准备
     expected_status: 200                  # body_code 项目：业务异常统一 HTTP 200
-    expected_biz_code: 40009              # 精确业务码：断言 $.code == 40009（非「非成功码即通过」）
+    expected_biz_code: 10001              # 示例业务码：断言 $.code == 10001（非「非成功码即通过」）
     body: {reason: "user cancel"}          # 可选：触发迁移的业务参数
     risk_level: P0
 ```
 
-**内置规则库**：`patterns/business_state_rules.yaml` —— 16 条基于 `project/` 源码
-（`ResultCode.java` + `OrderService` / `RefundService` / `CouponService` / `ProductService`
-状态枚举）的业务状态机不变量，覆盖订单支付/取消、退款申请/审核、优惠券领取/使用、
-商品下架/库存不足，期望业务码 40005/40006/40007/40009/40010/40011。启用：
+**规则模板**：`patterns/business_state_rules.example.yaml` —— 通用**格式示例**（2 条占位规则）。
+具体业务状态机规则由使用方按自己项目的接口 / 业务码 / 状态机维护，**skills 不内置任何项目的业务规则**。启用：
 
 ```bash
 python scripts/neg_modeler.py --registry <enriched_registry.json> --odg <odg.json> \
-    --business-state-rules patterns/business_state_rules.yaml --output <out>
+    --business-state-rules <你的规则.yaml> --output <out>
 # 编排层：orchestrator.py --business-state-rules <上述路径>
 ```
 

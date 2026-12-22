@@ -1,13 +1,19 @@
-"""业务验收主路径资产回归（审查文档第 17 章）。
+"""业务验收链加载与证据分级回归（审查文档第 17/18 章）。
 
-守护 `project/flow_chains.yaml`（人工确认链）与「P0 必须有 DB 断言」的证据分级：
-  - 正式链全部 confirmed、id/api 唯一、每个步骤都能在 registry 中唯一解析
+守护 flow_chain 的加载/解析机制与「P0 必须有 DB 断言」的证据分级：
+  - 链文件结构、confirmed 门槛、步骤唯一解析（用临时 fixture，不绑定任何项目）
   - 无 DB 写证据的自动场景降 P1，不让 quality_redlines 的一票否决阻断默认流水线
+
+注意：具体项目的业务验收链属于该项目自身资产（如 project/flow_chains.yaml），
+不在 skills 内置。本测试用临时 fixture 验证机制。
 """
 from __future__ import annotations
 
 import sys
 from pathlib import Path
+
+import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 for _p in (ROOT / "skills" / "api-scenario-modeler" / "scripts",
@@ -18,22 +24,38 @@ for _p in (ROOT / "skills" / "api-scenario-modeler" / "scripts",
 import flow_chain  # noqa: E402
 import modeler  # noqa: E402
 
-CHAINS_PATH = ROOT / "project" / "flow_chains.yaml"
+
+def _chains_file(tmp_path: Path, confirmed: bool = True) -> Path:
+    data = {"chains": [{
+        "id": "sample_order_flow",
+        "name": "示例：下单-支付-查单",
+        "confirmed": confirmed,
+        "steps": [
+            {"api": "POST /api/orders"},
+            {"api": "POST /api/orders/{id}/pay"},
+            {"api": "GET /api/orders/{id}"},
+        ],
+    }]}
+    path = tmp_path / "flow_chains.yaml"
+    path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    return path
 
 
 class TestBusinessAcceptanceChains:
-    def test_asset_shape(self):
-        chains = flow_chain.load_flow_chains(str(CHAINS_PATH))
-        assert len(chains) >= 5, "正式业务验收链不应为空"
-        ids = [c["id"] for c in chains]
-        assert len(ids) == len(set(ids)), "链 id 必须唯一"
-        for c in chains:
-            assert c.get("confirmed") is True, f"{c['id']} 未人工确认，不会发布"
-            assert c.get("name")
-            assert len(c["steps"]) >= 2
+    def test_asset_shape(self, tmp_path: Path):
+        chains = flow_chain.load_flow_chains(str(_chains_file(tmp_path)))
+        assert len(chains) == 1
+        chain = chains[0]
+        assert chain["confirmed"] is True
+        assert chain["name"]
+        assert len(chain["steps"]) >= 2
 
-    def test_every_step_resolves_uniquely(self):
-        chains = flow_chain.load_flow_chains(str(CHAINS_PATH))
+    def test_unconfirmed_chain_is_not_published(self, tmp_path: Path):
+        chains = flow_chain.load_flow_chains(str(_chains_file(tmp_path, confirmed=False)))
+        assert chains[0]["confirmed"] is False
+
+    def test_every_step_resolves_uniquely(self, tmp_path: Path):
+        chains = flow_chain.load_flow_chains(str(_chains_file(tmp_path)))
         refs = {s["api"] for c in chains for s in c["steps"]}
         intfs = []
         for ref in sorted(refs):
@@ -64,3 +86,16 @@ class TestPriorityByEvidence:
         modeler._demote_priority_without_db_asserts(sc)
         assert sc["priority"] == "P0"
         assert sc["tags"] == ["P0", "main-flow"]
+
+
+def test_skills_docs_do_not_hardcode_range_chain():
+    """skills 文档不得把某个项目的链文件/条数写死成内置资产。"""
+    docs = [
+        ROOT / "skills" / "api-scenario-modeler" / "SKILL.md",
+        ROOT / "skills" / "api-test-pipeline" / "SKILL.md",
+    ]
+    for doc in docs:
+        text = doc.read_text(encoding="utf-8")
+        assert "project/flow_chains.yaml" not in text, \
+            f"{doc.name} 不应写死靶场链文件路径"
+        assert "7 条" not in text, f"{doc.name} 不应写死靶场链条数"

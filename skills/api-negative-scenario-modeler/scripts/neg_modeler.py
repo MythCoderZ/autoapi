@@ -1378,7 +1378,8 @@ def main() -> int:
     ap.add_argument("--focus", default=None, help="聚焦接口")
     ap.add_argument("--business-state-rules", default=None,
                     help="业务状态机反例规则 YAML（声明式，如「已支付订单不可取消」）；"
-                         "内置 16 条规则见 patterns/business_state_rules.yaml")
+                         "格式示例见 patterns/business_state_rules.example.yaml，"
+                         "具体规则由使用方按项目维护，不传则不加此类用例")
     ap.add_argument("--output", required=True, help="输出目录")
     args = ap.parse_args()
 

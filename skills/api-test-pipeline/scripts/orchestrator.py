@@ -1665,7 +1665,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                     help="R12 降级口：红线否决只记报告、不阻断（默认严格）")
     ap.add_argument("--business-state-rules", default=None,
                     help="业务状态机反例规则 YAML（声明式，如「已支付订单不可取消」；不传则不加此类用例）。"
-                         "内置 16 条规则见 api-negative-scenario-modeler/patterns/business_state_rules.yaml")
+                         "格式示例见 api-negative-scenario-modeler/patterns/business_state_rules.example.yaml，"
+                         "具体规则由使用方按项目维护")
     ap.add_argument("--strict-functional-binding", action="store_true",
                     help="functional 模式：拒绝 Layer3（ODG 邻居推断）绑定，改为澄清项")
     ap.add_argument("--pairwise-use-covertable", action="store_true",

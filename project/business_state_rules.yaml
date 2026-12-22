@@ -4,13 +4,13 @@
 #       这类状态迁移缺陷。本文件把这些业务不变量声明成负向用例，由 neg_modeler
 #       转成 `tags` 含 BIZ_STATE、`evidence_kind=plan` 的负向 step。
 #
-# 启用：
+# 启用（靶场验证用；通用 skills/ 不内置本项目规则）：
 #   python skills/api-negative-scenario-modeler/scripts/neg_modeler.py \
-#       --business-state-rules skills/api-negative-scenario-modeler/patterns/business_state_rules.yaml ...
+#       --business-state-rules project/business_state_rules.yaml ...
 #   编排层：orchestrator.py --business-state-rules <上述路径>
 #   不传参数时行为完全不变（默认不注入此类用例）。
 #
-# 依据（本仓库 project/ 源码，非臆造）：
+# 依据（本靶场 project/ 源码，非臆造）：
 #   - ResultCode.java            业务码枚举（业务异常统一 HTTP 200 + code）
 #   - OrderService.pay/cancel    order.status 必须为 CREATED，否则 40009
 #   - RefundService.apply/review 订单须 PAID(40009)、无在途退款(40010)、退款须 PENDING(40011)

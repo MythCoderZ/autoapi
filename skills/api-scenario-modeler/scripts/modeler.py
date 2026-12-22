@@ -502,6 +502,23 @@ def generate_auto_business_chains(interfaces: list[dict], odg: dict,
             "tail_consumer": tail_gets[0] if tail_gets else "",
             "note": "producer/consumer 归属来自 ODG DDL 证据；跨步骤变量绑定来自 registry.param_flows（heuristic，仅绑定）",
         }
+        # 证据缺口如实暴露：param_flows 没给「下单→支付/取消」等路径参数边时，
+        # 步骤 path 保留 literal ${id}（默认 1），runner 能解析但不是本次链路真实产出。
+        # 不编造 ctx 绑定，改在产物里显式标注，供人工确认/种子数据替换。
+        gaps = []
+        for st in sc.get("steps") or []:
+            path = str(st.get("path") or "")
+            bound = {str(c.get("request_param")) for c in (st.get("consumes_context") or [])}
+            for var in _DB_ASSERT_VAR_RE.findall(path):
+                if var not in bound:
+                    gaps.append({
+                        "step": str(st.get("name") or ""),
+                        "param": var,
+                        "reason": "param_flows 无上游产出边，保留 literal 默认值；非本次链路锚定证据",
+                    })
+        if gaps:
+            sc["evidence_gaps"] = gaps
+            sc["description"] = str(sc.get("description") or "") + f" · {len(gaps)} 处路径参数未绑定（见 evidence_gaps）"
         scenarios.append(sc)
     return scenarios
 
@@ -579,6 +596,61 @@ def _inject_context_refs(steps: list[dict], interfaces: list[dict], registry: di
     return {"injected_count": injected, "bindings": bindings}
 
 
+_DB_ASSERT_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _attach_db_assert_anchors(steps: list[dict]) -> dict:
+    """把 db_asserts.where 里的 ${var} 锚定到本场景已声明的上游产出。
+
+    只认 step 的 `consumes_context`：其 `ref` 形如 `${ctx:<producer>:<field>}`，
+    是 `_inject_context_refs` 基于 ODG/param_flows 真实绑定注入的。解析出
+    from_step / from_field 写进 anchor，runner 的 R2 fail-closed 即可查库验证；
+    没有上游绑定的 where（如默认 literal "1"）保持原样，**不编造 anchor**。
+
+    返回 {"anchored": n}，n 为本次补上的 anchor 数。
+    """
+    anchored = 0
+    for step in steps or []:
+        binds = step.get("consumes_context") or []
+        if not binds:
+            continue
+        for da in step.get("db_asserts") or []:
+            if not isinstance(da, dict) or da.get("anchor") or da.get("query"):
+                continue
+            where = str(da.get("where") or "")
+            var = _DB_ASSERT_VAR_RE.search(where)
+            if not var:
+                continue
+            var_name = var.group(1)
+            match = None
+            for b in binds:
+                if not isinstance(b, dict):
+                    continue
+                # request_param 是 consumer 侧参数名（与 where 变量同源），
+                # 也接受 ref 精确等于 ${var} 的兜底。
+                if str(b.get("request_param") or "") == var_name or \
+                        str(b.get("ref") or "") == var.group(0):
+                    match = b
+                    break
+            if not match:
+                continue
+            ref = str(match.get("ref") or "")
+            # 与 runner variable_pool._CTX_RE 同口径：producer_api 可含 ':' 与行号，
+            # 贪婪匹配到最后一个 ':'，field 是末尾的字段路径（如 data.apiId）。
+            ctx_m = re.match(r"^\$\{ctx:(.+):([A-Za-z_][\w.]*)(?:\|([^}]*))?\}", ref)
+            if not ctx_m:
+                continue
+            from_step, from_field = ctx_m.group(1), ctx_m.group(2)
+            column = where.split("=", 1)[0].strip() or "id"
+            da["anchor"] = {
+                "from_step": from_step,
+                "from_field": from_field,
+                "column": column,
+            }
+            anchored += 1
+    return {"anchored": anchored}
+
+
 def _guess_response_field(consumer_param: str, response_field: str) -> str:
     """P0-7: 根据 consumer 参数名推断更可能的响应字段（如 addressId → data.id）。"""
     if not consumer_param:
@@ -590,6 +662,9 @@ def _guess_response_field(consumer_param: str, response_field: str) -> str:
     return ""
 
 
+_CTX_TOKEN_RE = re.compile(r"\$\{ctx:[^}]*\}")
+
+
 def _replace_param_in_step(step: dict, param_name: str, ref_expr: str) -> bool:
     replaced = False
     path = step.get("path", "")
@@ -599,8 +674,21 @@ def _replace_param_in_step(step: dict, param_name: str, ref_expr: str) -> bool:
         step["path"] = path.replace(dollar_placeholder, ref_expr)
         replaced = True
     elif bare_placeholder in path:
-        step["path"] = path.replace(bare_placeholder, ref_expr)
-        replaced = True
+        # 保护已注入的 ${ctx:...} 引用：其 producer_api 可能含 {id} 等路径参数，
+        # 直接按 {id} 替换会把它二次替换成嵌套 ctx（非法引用，runner 解析失败）。
+        ctx_tokens: list[str] = []
+
+        def _stash(m: re.Match) -> str:
+            ctx_tokens.append(m.group(0))
+            return f"__CTXTOK{len(ctx_tokens) - 1}__"
+
+        guarded = _CTX_TOKEN_RE.sub(_stash, path)
+        if bare_placeholder in guarded:
+            guarded = guarded.replace(bare_placeholder, ref_expr)
+            for idx, tok in enumerate(ctx_tokens):
+                guarded = guarded.replace(f"__CTXTOK{idx}__", tok)
+            step["path"] = guarded
+            replaced = True
 
     for section in ("query", "body"):
         req = step.get("request", {})
@@ -746,6 +834,11 @@ def _build_scenario_yaml(scenario_id: str, description: str, priority: str,
         steps = _inject_resource_prep(interfaces[-1], steps, registry, role_to_auth_ref)
         # 多接口场景：标记已真实产出的路径参数，避免误放宽业务拒绝码断言
         _mark_produced_path_params(interfaces, steps)
+
+    # Z2/R2：把 db_asserts.where 里的 ${var} 锚定到已注入的上游产出。
+    # 必须在 context_refs + resource_prep 之后调用，才能看到完整绑定；
+    # 无上游产出的 literal where 保持 fail closed，不伪造 anchor。
+    _attach_db_assert_anchors(steps)
 
     # P1-3: 只在能定位主键/唯一键时生成带 WHERE 的清理语句
     db_cleanup_before = _build_db_cleanup(interfaces, registry)

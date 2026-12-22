@@ -1,0 +1,45 @@
+# 业务状态机反例规则（N11 / BIZ_STATE）—— 通用示例模板
+#
+# 用途：N1~N10 只覆盖参数校验/鉴权/内容类型/幂等语义，抓不到「已支付订单不可取消」
+#       这类状态迁移缺陷。本文件把这些业务不变量声明成负向用例，由 neg_modeler
+#       转成 `tags` 含 BIZ_STATE、`evidence_kind=plan` 的负向 step。
+#
+# 注意：这是**格式示例**，不是任何具体项目的规则。接口路径、业务码、前置状态
+#       均为占位值，使用时按你的项目真实接口 / 业务码 / 状态机替换。
+#
+# 启用：
+#   python skills/api-negative-scenario-modeler/scripts/neg_modeler.py \
+#       --business-state-rules <你的规则.yaml> --registry <enriched_registry.json> \
+#       --odg <odg.json> --output <out>
+#   编排层：orchestrator.py --business-state-rules <你的规则.yaml>
+#   不传参数时行为完全不变（默认不注入此类用例）。
+#
+# 字段约束：
+#   - api：Method + Path / 接口 id / 通配 / 子串；api_exact: true 关闭子串兜底，
+#     只按 Method+Path 精确匹配，避免同前缀接口误命中。
+#   - expected_status：期望 HTTP 状态码；body_code 项目恒为 200。
+#   - expected_biz_code：期望业务码（整数）。断言 $.code == <code>，
+#     避免「返回参数错误码」被当成「正确拒绝状态迁移」的假绿。
+#   - precondition：只写进 step description / evidence，runner 不会自动构造前置状态；
+#     必须由 flow 编排或种子数据准备，body 里的 id 类值需替换为真实数据。
+#   - 未命中任何接口会写入 business_state_rules.json 的 unmatched 区并告警。
+#   - 规则文件缺失 / 格式错误 / expected_* 非整数 → rc=3 fail closed。
+
+rules:
+  - id: BS001
+    api: "POST /api/orders/{id}/cancel"
+    api_exact: true
+    description: "示例：已支付订单不可取消（按你的项目状态机调整）"
+    precondition: "order.status=PAID（示例，按你的项目真实状态替换）"
+    expected_status: 200
+    expected_biz_code: 10001   # 示例值，替换为你的项目真实业务码
+    body: {reason: "user cancel"}
+    risk_level: P0
+  - id: BS002
+    api: "POST /api/orders"
+    api_exact: true
+    description: "示例：库存不足时不可下单（按你的项目状态机调整）"
+    precondition: "product.stock < items[].quantity（示例）"
+    expected_status: 200
+    expected_biz_code: 10002   # 示例值，替换为你的项目真实业务码
+    risk_level: P1
